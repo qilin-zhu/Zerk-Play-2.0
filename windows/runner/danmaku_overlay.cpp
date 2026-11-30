@@ -172,6 +172,7 @@ void DanmakuOverlay::HandleLoad(const flutter::EncodableValue& args) {
     pending_ = std::move(items);
     pending_options_ = options;
     has_pending_ = true;
+    dirty_.store(true);
   }
 }
 
@@ -183,6 +184,7 @@ void DanmakuOverlay::HandleClock(const flutter::EncodableValue& args) {
   clock_rate_.store(std::max(0.05, Num(*map, "rate", 1.0)));
   clock_playing_.store(Flag(*map, "playing", false));
   clock_reset_.store(true);
+  dirty_.store(true);
 }
 
 void DanmakuOverlay::Show() {
@@ -190,6 +192,7 @@ void DanmakuOverlay::Show() {
   if (!hwnd_) return;
   MoveToParent();
   visible_.store(true);
+  dirty_.store(true);
   if (!active_.load()) return;
   ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
   SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
@@ -344,7 +347,18 @@ void DanmakuOverlay::Loop() {
       // there is nothing else to reset.
     }
 
-    Render(Now());
+    const double position = Now();
+    // Frozen picture, unchanged timeline: the surface already holds this very
+    // frame. Re-submitting it 75 times a second only burns CPU.
+    if (!clock_playing_.load() && !dirty_.exchange(false) &&
+        std::abs(position - last_pos_) < 1e-4) {
+      Sleep(10);
+      continue;
+    }
+    dirty_.store(false);
+
+    Render(position);
+    last_pos_ = position;
 
     // Sleeping on the compositor instead of a timer keeps the scroll on the
     // display's own cadence, and costs nothing while the screen is idle.
@@ -421,8 +435,7 @@ void DanmakuOverlay::Layout(int width, int height) {
   const float height_f = static_cast<float>(height);
   const float width_f = static_cast<float>(width);
   const float factor = height_f / 1080.0f;
-  const float font =
-      std::floor(static_cast<float>(kBaseFont) * static_cast<float>(options_.scale) * factor + 0.5f);
+  const float font = FontPixels(height);
   const float gap = static_cast<float>(options_.line_gap) * factor;
   const float line = font + gap;
   const double duration = kBaseDuration / std::max(0.2, options_.speed);
@@ -516,6 +529,52 @@ void DanmakuOverlay::Layout(int width, int height) {
       item.dropped = true;
     }
   }
+}
+
+// Em size / (ascent + descent) of the font we actually draw with.
+//
+// libass calls a `\fs44` run "44 px" when its ascent+descent measures 44, while
+// DirectWrite's font size is the em size -- which for Segoe UI (2048/2724) makes
+// the very same number render a quarter taller. That mismatch is why the native
+// overlay looked oversized next to the Lua path at the same `scale`.
+float DanmakuOverlay::EmRatio() {
+  if (em_ratio_ > 0) return em_ratio_;
+  em_ratio_ = 0.75f;  // Segoe UI, used if the lookup below fails
+  if (!dwrite_) return em_ratio_;
+  Microsoft::WRL::ComPtr<IDWriteFontCollection> collection;
+  if (FAILED(dwrite_->GetSystemFontCollection(collection.GetAddressOf()))) {
+    return em_ratio_;
+  }
+  UINT32 index = 0;
+  BOOL exists = FALSE;
+  if (FAILED(collection->FindFamilyName(L"Segoe UI", &index, &exists)) || !exists) {
+    return em_ratio_;
+  }
+  Microsoft::WRL::ComPtr<IDWriteFontFamily> family;
+  if (FAILED(collection->GetFontFamily(index, family.GetAddressOf()))) {
+    return em_ratio_;
+  }
+  Microsoft::WRL::ComPtr<IDWriteFont> font;
+  if (FAILED(family->GetFirstMatchingFont(
+          options_.bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+          DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+          font.GetAddressOf()))) {
+    return em_ratio_;
+  }
+  DWRITE_FONT_METRICS metrics = {};
+  font->GetMetrics(&metrics);
+  const float cell = static_cast<float>(metrics.ascent + metrics.descent);
+  if (cell > 0 && metrics.designUnitsPerEm > 0) {
+    em_ratio_ = static_cast<float>(metrics.designUnitsPerEm) / cell;
+  }
+  return em_ratio_;
+}
+
+float DanmakuOverlay::FontPixels(int height) {
+  const float factor = static_cast<float>(height) / 1080.0f;
+  const float requested = std::floor(
+      static_cast<float>(kBaseFont) * static_cast<float>(options_.scale) * factor + 0.5f);
+  return std::max(8.0f, requested * EmRatio());
 }
 
 Microsoft::WRL::ComPtr<ID2D1Bitmap> DanmakuOverlay::BuildTextBitmap(
@@ -669,8 +728,7 @@ void DanmakuOverlay::Render(double position) {
 
   const float width = static_cast<float>(surface_w_);
   const float factor = static_cast<float>(surface_h_) / 1080.0f;
-  const float font =
-      std::floor(static_cast<float>(kBaseFont) * static_cast<float>(options_.scale) * factor + 0.5f);
+  const float font = FontPixels(surface_h_);
   const float border = std::max(1.0f, 2.0f * factor);
   const double duration = kBaseDuration / std::max(0.2, options_.speed);
 

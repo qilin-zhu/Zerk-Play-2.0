@@ -109,6 +109,17 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
   bool _panelOpen = false;
   Timer? _hideTimer;
 
+  /// Panels and sheets are drawn by Flutter, i.e. *below* the native danmaku
+  /// window, so the overlay has to leave before the route animation starts.
+  /// Waiting for the next clock tick would paint one frame of danmaku on top
+  /// of the panel — and while that panel is open, the tick may already have
+  /// been throttled away.
+  set _panel(bool open) {
+    if (_panelOpen == open) return;
+    _panelOpen = open;
+    _syncNativeOverlay();
+  }
+
   Duration? _seekTarget;
   Timer? _seekCommit;
   DateTime _miniUntil = DateTime(0);
@@ -140,6 +151,10 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
   /// Only the switch matters here, not the rest of the settings.
   bool _nativeSetting = false;
   DateTime _nativeClock = DateTime(0);
+
+  /// Last playback state handed to the native window. Kept so a pause/unpause
+  /// is never swallowed by the clock throttle.
+  bool _nativePlaying = true;
 
   OsdModel get model => widget.model;
   PlayerState get state => model.state.value;
@@ -251,10 +266,18 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
     }
   }
 
-  /// The settings sheet can flip the switch mid-playback.
+  /// The settings sheet can flip the switch mid-playback, and the panel's
+  /// show/hide entry lives on this same session — both have to reach the
+  /// native window. Only the switch used to be forwarded, so "隐藏弹幕" left
+  /// the overlay painting until the episode changed.
   void _onDanmakuSettings() {
-    if (!mounted || _danmaku.settings.nativeOverlay == _nativeSetting) return;
-    _pushDanmaku();
+    if (!mounted) return;
+    if (_danmaku.settings.nativeOverlay != _nativeSetting) return _pushDanmaku();
+    if (!_nativeSetting) return;
+    // Size/opacity/speed/row count all feed the native layout; reloading is
+    // cheap and keeps the window in step with the panel.
+    unawaited(DanmakuOverlayChannel.load(_danmaku.comments, _danmaku.settings));
+    _syncNativeOverlay();
   }
 
   void _syncNativeOverlay() {
@@ -284,13 +307,19 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
   /// handful of times per second — enough to absorb seeks and rate changes.
   void _pushNativeClock(PlayerState s) {
     if (!Host.isWindows || !_danmaku.settings.nativeOverlay) return;
+    final playing = !s.paused && model.phase == 'playing';
     final now = DateTime.now();
-    if (now.difference(_nativeClock).inMilliseconds < 150) return;
+    // Pausing stops the position stream, so the throttled path would never
+    // report it: the window would keep extrapolating and the text would keep
+    // scrolling under a frozen picture. A state flip always goes out at once.
+    final flipped = playing != _nativePlaying;
+    if (!flipped && now.difference(_nativeClock).inMilliseconds < 150) return;
     _nativeClock = now;
+    _nativePlaying = playing;
     _syncNativeOverlay();
     unawaited(DanmakuOverlayChannel.clock(
       s.position,
-      playing: !s.paused && model.phase == 'playing',
+      playing: playing,
       rate: model.speed,
     ));
   }
@@ -514,11 +543,11 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
   }
 
   Future<void> _choose(String title, List<OsdChoice> choices, String event) async {
-    _panelOpen = true;
+    _panel = true;
     final chosen = await showSidePanel<String>(context, title: title, options: [
       for (final c in choices) PanelOption(value: c.id, title: c.label, subtitle: c.detail, selected: c.selected),
     ]);
-    _panelOpen = false;
+    _panel = false;
     _armHide();
     if (chosen != null) model.send(event, chosen);
   }
@@ -528,7 +557,7 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
     final setDownmix = model.setDownmix;
     if (setDownmix == null) return _choose(l10n.audio, model.audio, 'audio');
     String state() => model.downmix ? l10n.toggleOn : l10n.toggleOff;
-    _panelOpen = true;
+    _panel = true;
     final chosen = await showSidePanel<String>(context, title: l10n.audio, options: [
       PanelOption(
         value: 'downmix',
@@ -538,7 +567,7 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
       ),
       for (final c in model.audio) PanelOption(value: c.id, title: c.label, subtitle: c.detail, selected: c.selected),
     ]);
-    _panelOpen = false;
+    _panel = false;
     _armHide();
     if (chosen == 'downmix') {
       model.downmix = !model.downmix;
@@ -550,17 +579,17 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
   }
 
   Future<void> _chooseDanmaku() async {
-    _panelOpen = true;
+    _panel = true;
     await showDanmakuPanel(context, _danmaku, toast: (text) => model.onToast?.call(text));
     if (!mounted) return;
-    _panelOpen = false;
+    _panel = false;
     _armHide();
   }
 
   Future<void> _chooseSubtitles() async {
     final l10n = context.l10n;
     final delay = model.setSubtitleDelay != null;
-    _panelOpen = true;
+    _panel = true;
     final chosen = await showSidePanel<String>(context, title: l10n.subtitles, options: [
       if (model.subtitleSearch) PanelOption(value: 'search', title: l10n.searchSubtitles, icon: Icons.search_rounded),
       PanelOption(value: 'size', title: l10n.subtitleSize, subtitle: SubtitleStyle.percent(model.subtitleScale), icon: Icons.format_size_rounded),
@@ -571,7 +600,7 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
       PanelOption(value: '-1', title: l10n.subtitleOff, selected: !model.subs.any((c) => c.selected)),
       for (final c in model.subs) PanelOption(value: c.id, title: c.label, subtitle: c.detail, selected: c.selected),
     ]);
-    _panelOpen = false;
+    _panel = false;
     _armHide();
     if (chosen == 'size') return _chooseSubtitleSize();
     if (chosen == 'delay') return _chooseSubtitleDelay();
@@ -587,7 +616,7 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
 
   Future<void> _chooseSubtitleDelay() async {
     final original = model.subtitleDelay;
-    _panelOpen = true;
+    _panel = true;
     final chosen = await showSliderPanel(
       context,
       title: context.l10n.subtitleDelay,
@@ -600,19 +629,19 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
       format: SubtitleDelay.format,
       onChanged: (s) => model.setSubtitleDelay?.call(SubtitleDelay.clamp(s)),
     );
-    _panelOpen = false;
+    _panel = false;
     _armHide();
     _setSubtitleDelay(chosen ?? original);
   }
 
   Future<void> _searchSubtitles() async {
     final l10n = context.l10n;
-    _panelOpen = true;
+    _panel = true;
     final language = await showSidePanel<String>(context, title: l10n.searchSubtitles, options: [
       for (final c in model.subtitleLanguages) PanelOption(value: c.id, title: c.label),
     ]);
     if (language == null || !mounted) {
-      _panelOpen = false;
+      _panel = false;
       _armHide();
       return;
     }
@@ -620,7 +649,7 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
     final found = await model.searchSubtitles(language);
     if (!mounted) return;
     if (found.error != null || found.results.isEmpty) {
-      _panelOpen = false;
+      _panel = false;
       _armHide();
       model.onToast?.call(found.error ?? l10n.subtitleSearchEmpty);
       return;
@@ -628,14 +657,14 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
     final chosen = await showSidePanel<String>(context, title: l10n.searchSubtitles, header: found.file, options: [
       for (final c in found.results) PanelOption(value: c.id, title: c.label, subtitle: c.detail),
     ]);
-    _panelOpen = false;
+    _panel = false;
     _armHide();
     if (chosen != null) model.send('subdownload', chosen);
   }
 
   Future<void> _chooseSubtitleSize() async {
     final original = model.subtitleScale;
-    _panelOpen = true;
+    _panel = true;
     final chosen = await showSliderPanel(
       context,
       title: context.l10n.subtitleSize,
@@ -651,7 +680,7 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
         model.send('subscale-preview', s.toStringAsFixed(2));
       },
     );
-    _panelOpen = false;
+    _panel = false;
     _armHide();
     model.subtitleScale = chosen ?? original;
     model.send(chosen == null ? 'subscale-preview' : 'subscale', (chosen ?? original).toStringAsFixed(2));
@@ -659,7 +688,7 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
 
   Future<void> _chooseSettings() async {
     final l10n = context.l10n;
-    _panelOpen = true;
+    _panel = true;
     final chosen = await showSidePanel<String>(context, title: l10n.settings, options: [
       if (model.quality.isNotEmpty)
         PanelOption(value: 'quality', title: l10n.playerQuality, subtitle: model.qualityLabel, icon: Icons.high_quality_outlined),
@@ -668,7 +697,7 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
       if (model.stats != null)
         PanelOption(value: 'info', title: l10n.playbackInfo, subtitle: l10n.playbackInfoDetail, icon: Icons.info_outline_rounded),
     ]);
-    _panelOpen = false;
+    _panel = false;
     _armHide();
     if (chosen == 'quality') return _chooseQuality();
     if (chosen == 'aspect') return _chooseAspect();
@@ -685,23 +714,23 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
   static String _speedLabel(double speed) => '${speed == speed.roundToDouble() ? speed.toStringAsFixed(0) : '$speed'}x';
 
   Future<void> _chooseQuality() async {
-    _panelOpen = true;
+    _panel = true;
     final chosen = await showSidePanel<String>(context, title: context.l10n.playerQuality, header: model.qualityHint, options: [
       for (final c in model.quality) PanelOption(value: c.id, title: c.label, subtitle: c.detail, selected: c.selected),
     ]);
-    _panelOpen = false;
+    _panel = false;
     _armHide();
     if (chosen != null && !model.quality.any((c) => c.selected && c.id == chosen)) model.send('quality', chosen);
   }
 
   Future<void> _chooseAspect() async {
     final l10n = context.l10n;
-    _panelOpen = true;
+    _panel = true;
     final chosen = await showSidePanel<String>(context, title: l10n.aspectRatio, options: [
       for (final (mode, detail) in [('fit', l10n.aspectOriginalDetail), ('zoom', l10n.aspectZoomDetail), ('fill', l10n.aspectStretchDetail)])
         PanelOption(value: mode, title: _aspectLabel(l10n, mode), subtitle: detail, selected: model.aspect == mode),
     ]);
-    _panelOpen = false;
+    _panel = false;
     _armHide();
     if (chosen == null) return;
     model.aspect = chosen;
@@ -709,12 +738,12 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
   }
 
   Future<void> _chooseSpeed() async {
-    _panelOpen = true;
+    _panel = true;
     final chosen = await showSidePanel<double>(context, title: context.l10n.playbackSpeed, options: [
       for (final s in const [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
         PanelOption(value: s, title: _speedLabel(s), selected: s == model.speed),
     ]);
-    _panelOpen = false;
+    _panel = false;
     _armHide();
     if (chosen == null) return;
     model.speed = chosen;
@@ -750,12 +779,12 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
       (l10n.infoDropped, s['dropped']?.toString()),
       (l10n.playbackSpeed, s['speed'] is num ? _speedLabel((s['speed'] as num).toDouble()) : null),
     ];
-    _panelOpen = true;
+    _panel = true;
     await showSidePanel<void>(context, title: l10n.playbackInfo, options: [
       for (final (label, value) in rows)
         if (value != null) PanelOption(value: null, title: label, subtitle: value),
     ]);
-    _panelOpen = false;
+    _panel = false;
     _armHide();
   }
 
@@ -784,7 +813,7 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
     final chapters = model.chapters;
     final position = model.state.value.position;
     final current = chapters.lastIndexWhere((c) => c.start <= position + const Duration(milliseconds: 500));
-    _panelOpen = true;
+    _panel = true;
     final chosen = await showSidePanel<Duration>(context, title: context.l10n.chapters, options: [
       for (final (i, c) in chapters.indexed)
         PanelOption(
@@ -795,7 +824,7 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
           selected: i == current,
         ),
     ]);
-    _panelOpen = false;
+    _panel = false;
     _armHide();
     if (chosen != null) model.seekTo(chosen);
   }

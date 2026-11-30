@@ -77,6 +77,13 @@ class DanmakuOverlay {
 
   void Layout(int width, int height);
   void Render(double position);
+
+  /// Font size for a 1080p-referenced request, already corrected for the
+  /// difference between DirectWrite's em size and the ascent+descent cell that
+  /// libass (and therefore the Lua OSD) calls the font size.
+  float FontPixels(int height);
+  float EmRatio();
+
   void TrimBitmapCache();
   BOOL PushLayered();
   void EnsureSurface(int width, int height);
@@ -111,8 +118,9 @@ class DanmakuOverlay {
   std::atomic<double> clock_pos_{0};
   std::atomic<double> clock_stamp_{0};
   std::atomic<double> clock_rate_{1};
-  std::atomic<bool> clock_playing_{false};
+  std::atomic<double> clock_playing_{false};
   std::atomic<bool> clock_reset_{true};
+  std::atomic<bool> dirty_{true};
 
   // Render-thread-only state.
   std::vector<Item> items_;
@@ -121,6 +129,8 @@ class DanmakuOverlay {
   int surface_w_ = 0;
   int surface_h_ = 0;
   unsigned long long cache_clock_ = 0;
+  float em_ratio_ = 0.0f;
+  double last_pos_ = -1;
 
   Microsoft::WRL::ComPtr<ID2D1Factory> d2d_;
   Microsoft::WRL::ComPtr<IDWriteFactory> dwrite_;
