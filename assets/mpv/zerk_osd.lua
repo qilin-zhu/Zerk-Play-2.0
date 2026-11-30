@@ -1024,22 +1024,25 @@ local function draw_panel(out)
   table.insert(S.hits, 1, { px, 0, W, H, function() end, key = "panel" })
 end
 
-local function badge(out, x, y, label, fg, bg, bg_alpha)
-  local size = 22
-  local w = R(#label * size * 0.66 + 32)
-  out[#out + 1] = rrect(x - w, y - 20, w, 40, 20, bg, bg_alpha)
+local function badge(out, x, y, label, fg, bg, bg_alpha, k)
+  k = k or 1
+  local size = R(22 * k)
+  local h = R(40 * k)
+  local w = R(#label * size * 0.66 + 32 * k)
+  out[#out + 1] = rrect(x - w, y - h / 2, w, h, h / 2, bg, bg_alpha)
   out[#out + 1] = text(x - w / 2, y, 5, size, fg, esc(label), { font = T.font_semibold, extra = "\\fsp1" })
   return x - w
 end
 
-draw_video_badges = function(out, x, y)
+draw_video_badges = function(out, x, y, k)
   local v = S.video
   if not v or not v.format then return end
+  k = k or 1
   local hdr = v.output == "HDR"
   x = badge(out, x, y, hdr and tr("hdr_on") or tr("tone_mapped"), hdr and "141414" or T.white,
-    hdr and T.white or T.panel_hi, hdr and "00" or "30") - 12
+    hdr and T.white or T.panel_hi, hdr and "00" or "30", k) - R(12 * k)
   local dv = v.format == "Dolby Vision"
-  badge(out, x, y, string.upper(v.format), T.white, dv and "000000" or T.accent, dv and "20" or "00")
+  badge(out, x, y, string.upper(v.format), T.white, dv and "000000" or T.accent, dv and "20" or "00", k)
 end
 
 local label_w
@@ -1051,15 +1054,40 @@ local label_w
 -- every pointer event lands in mpv. That leaves a frameless window with no
 -- way to be minimised or closed while a video is up, so the OSD draws the
 -- same three-button capsule in the clock's place, waking when the pointer is
--- on its footprint. Same geometry as `window_corner.dart` (164 x 40, three
--- 54 px glyphs) so the corner does not change shape between the two.
-local WIN_BTN, WIN_HGT = 54, 40
+-- on its footprint.
+--
+-- The geometry is Flutter's, in its logical pixels (`window_corner.dart`): a
+-- 164 x 40 box 16 from the right edge and 12 from the top, three 54 px
+-- buttons, a 24 px clock inset 12 px from that box's right edge. The OSD draws
+-- in a virtual 1920-wide space that grows with the window, so all of those
+-- numbers go through `win_k()` first. Written raw they were ~11 % wider than
+-- the media wall's capsule and sat ~40 px lower and ~70 px further left, which
+-- reads as a different widget rather than the same corner in another dress.
+local WIN_BTN, WIN_HGT, WIN_RAD = 54, 40, 20
+local WIN_RIGHT, WIN_TOP = 16, 12
+local WIN_CLOCK, WIN_CLOCK_PAD = 24, 12
+-- MDL2's caption glyphs sit well inside their em box, so the number Flutter
+-- gives MaterialIcons reads a size smaller here at the same value.
+local WIN_ICON = 22
+
+-- Virtual units per Flutter logical pixel. `display-hidpi-scale` is the
+-- window's DPI scale (what Flutter calls devicePixelRatio); W / osd-width
+-- turns physical pixels into this render's virtual ones.
+local function win_k()
+  local dpr = tonumber(prop("display-hidpi-scale", 1)) or 1
+  local ow = prop("osd-width", 0)
+  if not ow or ow <= 0 or dpr <= 0 then return 1 end
+  return dpr * W / ow
+end
 
 local function win_box()
   if not WINDOWS then return nil end
-  local w = WIN_BTN * 3 + 2
-  local x2 = W - 80
-  return { x = x2 - w, y = 70 - WIN_HGT / 2, w = w, h = WIN_HGT, x2 = x2 }
+  local k = win_k()
+  local x2 = W - R(WIN_RIGHT * k)
+  local y = R(WIN_TOP * k) - band_oy
+  local h = R(WIN_HGT * k)
+  local w = R((WIN_BTN * 3 + 2) * k)
+  return { x = x2 - w, y = y, w = w, h = h, x2 = x2, cy = y + h / 2, k = k }
 end
 
 local function win_hot()
@@ -1069,33 +1097,43 @@ end
 
 -- Returns "clock" when the plain time was drawn, "capsule" when the buttons
 -- replaced it, nil when the platform has no capsule at all (the caller then
--- draws the clock itself).
+-- draws the clock itself). The box and the clock's left edge come back too so
+-- the badges can line up with what was actually drawn.
 local function draw_window_box(out)
   local b = win_box()
   if not b then return nil end
-  add_hit(b.x - 8, b.y - 8, b.x2 + 8, b.y + b.h + 8, nil, "corner", true)
+  local k = b.k
+  local clock = os.date("%H:%M")
+  local pad = R(WIN_CLOCK_PAD * k)
+  local clock_left = b.x2 - pad - R(label_w(clock, WIN_CLOCK) * k)
+  local cy = R(b.cy)
+  local margin = R(8 * k)
+  add_hit(b.x - margin, b.y - margin, b.x2 + margin, b.y + b.h + margin, nil, "corner", true)
   if not win_hot() then
-    out[#out + 1] = text(b.x2, 70, 6, 34, T.white, os.date("%H:%M"), { font = T.font_semibold })
-    return "clock"
+    out[#out + 1] = text(b.x2 - pad, cy, 9, R(WIN_CLOCK * k), T.white, clock, { font = T.font_semibold })
+    return "clock", b, clock_left
   end
-  out[#out + 1] = rrect(b.x, b.y, b.w, b.h, 20, "000000", "66")
+  -- 0x99000000 plus the 1 px 0x1AFFFFFF border the Flutter capsule draws.
+  out[#out + 1] = rrect(b.x, b.y, b.w, b.h, R(WIN_RAD * k), "000000", "66",
+    string.format("\\bord%.2f\\3c&HFFFFFF&\\3a&HE5&", k))
   local full = prop("user-data/zerk/fullscreen", "no") == "yes"
   local ids = { "min", "max", "close" }
   local glyphs = { ICON.minimize, full and ICON.win_restore or ICON.win_maximize, ICON.win_close }
+  local btn = R(WIN_BTN * k)
+  local edge = math.max(1, R(k))
   for i = 1, 3 do
-    local x = b.x + 1 + (i - 1) * WIN_BTN
+    local x = b.x + edge + (i - 1) * btn
     local on = S.hover == "win:" .. ids[i]
     local danger = ids[i] == "close"
     if on then
-      out[#out + 1] = rrect(x + 1, b.y + 1, WIN_BTN - 2, b.h - 2, 19,
+      out[#out + 1] = rrect(x + edge, b.y + edge, btn - 2 * edge, b.h - 2 * edge,
+        math.max(2, R(WIN_RAD * k) - edge),
         danger and "2B39C0" or "FFFFFF", danger and "00" or "DB")
     end
-    -- 22 px: the MDL2 caption glyphs sit well inside their em box, so the same
-    -- number Flutter uses for MaterialIcons reads a size smaller here.
-    out[#out + 1] = icon(x + WIN_BTN / 2, 70, 22, T.white, glyphs[i], on and "00" or "26")
-    add_hit(x, b.y, x + WIN_BTN, b.y + b.h, function() send("window", ids[i]) end, "win:" .. ids[i])
+    out[#out + 1] = icon(x + btn / 2, cy, R(WIN_ICON * k), T.white, glyphs[i], on and "00" or "33")
+    add_hit(x, b.y, x + btn, b.y + b.h, function() send("window", ids[i]) end, "win:" .. ids[i])
   end
-  return "capsule"
+  return "capsule", b, clock_left
 end
 
 local function draw_skip_intro(out, pos)
@@ -1299,9 +1337,11 @@ render = function()
     out[#out + 1] = scrim(-200, 90, 0x50, 70)
     out[#out + 1] = text(80, H - 300, 1, 52, T.white, esc(S.title), { font = T.font_semibold })
     if S.subtitle ~= "" then out[#out + 1] = text(80, H - 248, 1, 30, T.dim, esc(S.subtitle)) end
-    local corner = draw_window_box(out)
+    local corner, box, clock_left = draw_window_box(out)
     if corner == nil then out[#out + 1] = text(W - 80, 70, 6, 34, T.white, os.date("%H:%M"), { font = T.font_semibold }) end
-    if corner ~= "capsule" then draw_video_badges(out, W - 80 - 120, 70) end
+    if corner ~= "capsule" and box then
+      draw_video_badges(out, clock_left - R(12 * box.k), R(box.cy), box.k)
+    end
     local back_focused = lit("back", S.area == "top" and not S.panel)
     if back_focused then out[#out + 1] = circle(112, 70, 32, T.white) end
     out[#out + 1] = icon(112, 70, 28, back_focused and "141414" or T.white, ICON.back)
@@ -1312,7 +1352,13 @@ render = function()
   elseif t < S.mini_until or S.scrub then
     out[#out + 1] = scrim(H - 150, H + 200, 0x40, 70)
     out[#out + 1] = scrim(-200, 90, 0x50, 70)
-    out[#out + 1] = text(W - 80, 70, 6, 34, T.white, os.date("%H:%M"), { font = T.font_semibold })
+    local mini = win_box()
+    if mini then
+      out[#out + 1] = text(mini.x2 - R(WIN_CLOCK_PAD * mini.k), R(mini.cy), 9, R(WIN_CLOCK * mini.k),
+        T.white, os.date("%H:%M"), { font = T.font_semibold })
+    else
+      out[#out + 1] = text(W - 80, 70, 6, 34, T.white, os.date("%H:%M"), { font = T.font_semibold })
+    end
     draw_progress(out, H - 96, true, true)
   end
 
