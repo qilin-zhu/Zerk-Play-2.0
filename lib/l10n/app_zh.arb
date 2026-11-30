@@ -752,6 +752,8 @@
   "danmakuSyncSpeed": "弹幕速度同步播放倍速",
   "danmakuSyncSpeedHint": "开启后弹幕速度跟随当前视频倍速",
   "danmakuBold": "粗体",
+  "danmakuNativeOverlay": "原生叠加层（实验）",
+  "danmakuNativeOverlayHint": "画面仍由播放器自己的窗口输出，弹幕改由一个独立透明窗口按屏幕刷新率绘制。没有改善就关掉，回到原来的方式。",
   "danmakuOffset": "时间轴偏移",
   "danmakuOffsetNone": "不偏移",
   "danmakuSources": "弹幕源",

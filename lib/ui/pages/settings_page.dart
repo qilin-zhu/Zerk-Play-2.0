@@ -464,6 +464,13 @@ class _SettingsPageState extends State<SettingsPage> {
             value: danmaku.bold,
             onChanged: (v) => _saveDanmaku(danmaku.copyWith(bold: v)),
           ),
+          if (Host.isWindows)
+            SettingToggleRow(
+              title: l10n.danmakuNativeOverlay,
+              subtitle: l10n.danmakuNativeOverlayHint,
+              value: danmaku.nativeOverlay,
+              onChanged: (v) => _saveDanmaku(danmaku.copyWith(nativeOverlay: v)),
+            ),
           SettingChoiceRow<int>(
             title: l10n.danmakuOffset,
             value: danmaku.offsetMs,

@@ -9,6 +9,7 @@ import '../../core/host.dart';
 import '../../l10n/l10n.dart';
 import '../../playback/danmaku/danmaku_api.dart';
 import '../../playback/danmaku/danmaku_layer.dart';
+import '../../playback/danmaku/danmaku_overlay_channel.dart';
 import '../../playback/danmaku/danmaku_session.dart';
 import '../../playback/media3/osd_model.dart';
 import '../../playback/player_backend.dart';
@@ -132,6 +133,14 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
 
   ({bool spinner, bool intro, bool next})? _hiddenShown;
 
+  /// Whether the native overlay is currently shown. Null before the first
+  /// decision, so the bridge is only called on real transitions.
+  bool? _nativeOverlay;
+
+  /// Only the switch matters here, not the rest of the settings.
+  bool _nativeSetting = false;
+  DateTime _nativeClock = DateTime(0);
+
   OsdModel get model => widget.model;
   PlayerState get state => model.state.value;
 
@@ -156,6 +165,7 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
       if (text != null) model.onToast?.call(text);
     };
     _danmaku.onData = _pushDanmaku;
+    _danmaku.addListener(_onDanmakuSettings);
     model.onDanmakuCommand = (command) => unawaited(_onDanmakuCommand(command));
     unawaited(_danmaku.init());
     WidgetsBinding.instance.addPostFrameCallback((_) => _root.requestFocus());
@@ -163,6 +173,8 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
 
   @override
   void dispose() {
+    _danmaku.removeListener(_onDanmakuSettings);
+    if (_nativeOverlay == true) unawaited(DanmakuOverlayChannel.hide());
     _danmaku.dispose();
     model.removeListener(_onModel);
     model.state.removeListener(_onState);
@@ -192,12 +204,16 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
     setState(() {});
   }
 
-  /// Hands the comments to the backend. On Windows the mpv Lua OSD paints the
-  /// whole player, so this is the only way danmaku can reach the screen.
+  /// Hands the comments to the backend. On Windows the player picture is a
+  /// native child window, so the Lua OSD is the only thing that can paint over
+  /// it — unless the native overlay is switched on, which paints on its own
+  /// clock instead of the video's.
   void _pushDanmaku() {
     if (!mounted) return;
     _pushedPhase = model.phase;
     final s = _danmaku.settings;
+    final native = s.nativeOverlay && Host.isWindows;
+    _nativeSetting = s.nativeOverlay;
     model.osd?.call('danmaku', {
       'enabled': _danmaku.enabled,
       'visible': _danmaku.visible,
@@ -211,16 +227,72 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
       'bottomLines': s.bottomLines,
       'info': _danmakuInfo(),
       'episode': _danmaku.matchedTitle,
-      'comments': [
-        for (final c in _danmaku.comments)
-          {
-            't': c.time.inMilliseconds / 1000,
-            'text': c.text,
-            'kind': c.mode,
-            'color': c.color,
-          },
-      ],
+      // The native window owns the drawing; the script must not paint a second
+      // copy, but it still keeps the panel values it shows.
+      'remote': native,
+      'comments': native
+          ? const <Object?>[]
+          : <Object?>[
+              for (final c in _danmaku.comments)
+                {
+                  't': c.time.inMilliseconds / 1000,
+                  'text': c.text,
+                  'kind': c.mode,
+                  'color': c.color,
+                },
+            ],
     });
+    if (native) {
+      unawaited(DanmakuOverlayChannel.load(_danmaku.comments, s));
+      _syncNativeOverlay();
+    } else if (_nativeOverlay != false) {
+      _nativeOverlay = false;
+      unawaited(DanmakuOverlayChannel.hide());
+    }
+  }
+
+  /// The settings sheet can flip the switch mid-playback.
+  void _onDanmakuSettings() {
+    if (!mounted || _danmaku.settings.nativeOverlay == _nativeSetting) return;
+    _pushDanmaku();
+  }
+
+  void _syncNativeOverlay() {
+    final on = _danmaku.enabled &&
+        _danmaku.visible &&
+        _danmaku.comments.isNotEmpty &&
+        // The overlay is an independent topmost window: it knows nothing about
+        // routes. Hide it whenever the player is covered by a panel or the
+        // user moved to another page, otherwise the text keeps floating over
+        // whatever is in front.
+        !_panelOpen &&
+        _onScreen;
+    if (_nativeOverlay == on) return;
+    _nativeOverlay = on;
+    unawaited(on ? DanmakuOverlayChannel.show() : DanmakuOverlayChannel.hide());
+  }
+
+  /// True while the player route is the visible one. [TickerMode] follows the
+  /// shell's offstage tabs; `isCurrent` follows routes pushed on top.
+  bool get _onScreen {
+    if (!mounted) return false;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return false;
+    return TickerMode.getValuesNotifier(context).value.enabled;
+  }
+
+  /// The window extrapolates between corrections, so this only has to run a
+  /// handful of times per second — enough to absorb seeks and rate changes.
+  void _pushNativeClock(PlayerState s) {
+    if (!Host.isWindows || !_danmaku.settings.nativeOverlay) return;
+    final now = DateTime.now();
+    if (now.difference(_nativeClock).inMilliseconds < 150) return;
+    _nativeClock = now;
+    _syncNativeOverlay();
+    unawaited(DanmakuOverlayChannel.clock(
+      s.position,
+      playing: !s.paused && model.phase == 'playing',
+      rate: model.speed,
+    ));
   }
 
   String _danmakuInfo() {
@@ -323,6 +395,7 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
   }
 
   void _onState() {
+    _pushNativeClock(state);
     if (!widget.controls) return;
     final s = state;
     if (model.autoSkipIntro && _inIntro(s.position) && !_introSkipped) _skipIntro();

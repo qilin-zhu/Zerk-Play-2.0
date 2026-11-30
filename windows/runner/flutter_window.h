@@ -6,6 +6,7 @@
 
 #include <memory>
 
+#include "danmaku_overlay.h"
 #include "native_window.h"
 #include "trailer_texture.h"
 #include "video_host.h"
@@ -41,6 +42,10 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
 
   std::unique_ptr<VideoHost> video_host_;
+
+  /// The click-through window that paints danmaku above the video child
+  /// window. Created with the engine so the Dart side can always reach it.
+  std::unique_ptr<DanmakuOverlay> danmaku_overlay_;
 
   std::unique_ptr<NativeWindow> native_window_;
 

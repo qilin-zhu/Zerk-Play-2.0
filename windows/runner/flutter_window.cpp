@@ -26,6 +26,8 @@ bool FlutterWindow::OnCreate() {
   video_host_ = std::make_unique<VideoHost>(
       GetHandle(), flutter_controller_->view()->GetNativeWindow(),
       flutter_controller_->engine()->messenger());
+  danmaku_overlay_ = std::make_unique<DanmakuOverlay>(
+      GetHandle(), flutter_controller_->engine()->messenger());
   native_window_ = std::make_unique<NativeWindow>(
       GetHandle(), flutter_controller_->engine()->messenger());
   native_window_->SetFullScreenHandler(
@@ -45,6 +47,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  danmaku_overlay_ = nullptr;
   video_host_ = nullptr;
   native_window_ = nullptr;
   trailer_textures_ = nullptr;
@@ -84,8 +87,16 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       break;
     case WM_SIZE:
       if (video_host_) video_host_->OnParentResized();
+      if (danmaku_overlay_) danmaku_overlay_->OnParentGeometryChanged();
+      break;
+    case WM_MOVE:
+    case WM_WINDOWPOSCHANGED:
+      if (danmaku_overlay_) danmaku_overlay_->OnParentGeometryChanged();
       break;
     case WM_ACTIVATE:
+      if (danmaku_overlay_) {
+        danmaku_overlay_->OnParentActivated(LOWORD(wparam) != WA_INACTIVE);
+      }
       if (video_host_ && video_host_->visible()) {
         video_host_->Focus();
         return 0;

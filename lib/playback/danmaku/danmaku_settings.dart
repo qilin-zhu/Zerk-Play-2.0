@@ -21,6 +21,7 @@ final class DanmakuSettings {
     this.bottomLines = 3,
     this.lineGap = 4,
     this.rememberManual = true,
+    this.nativeOverlay = false,
   });
 
   final bool enabled;
@@ -47,6 +48,11 @@ final class DanmakuSettings {
   /// Remember the episode picked by hand for the next playback.
   final bool rememberManual;
 
+  /// Windows only: paint danmaku in a click-through native window that runs on
+  /// the display clock instead of the video clock. Off by default — the mpv
+  /// Lua OSD keeps drawing as before until this is switched on.
+  final bool nativeOverlay;
+
   List<DanmakuSource> get usableSources => [
         for (final s in sources)
           if (s.usable) s,
@@ -72,6 +78,7 @@ final class DanmakuSettings {
     int? bottomLines,
     int? lineGap,
     bool? rememberManual,
+    bool? nativeOverlay,
   }) =>
       DanmakuSettings(
         enabled: enabled ?? this.enabled,
@@ -87,6 +94,7 @@ final class DanmakuSettings {
         bottomLines: bottomLines ?? this.bottomLines,
         lineGap: lineGap ?? this.lineGap,
         rememberManual: rememberManual ?? this.rememberManual,
+        nativeOverlay: nativeOverlay ?? this.nativeOverlay,
       );
 
   Map<String, Object?> toJson() => {
@@ -103,6 +111,7 @@ final class DanmakuSettings {
         'bottomLines': bottomLines,
         'lineGap': lineGap,
         'rememberManual': rememberManual,
+        'nativeOverlay': nativeOverlay,
       };
 
   factory DanmakuSettings.fromJson(Map<String, dynamic> j) {
@@ -149,6 +158,7 @@ final class DanmakuSettings {
       bottomLines: pick('bottomLines', d.bottomLines).clamp(0, 4),
       lineGap: pick('lineGap', d.lineGap).clamp(0, 16),
       rememberManual: pick('rememberManual', d.rememberManual),
+      nativeOverlay: pick('nativeOverlay', d.nativeOverlay),
     );
   }
 

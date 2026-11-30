@@ -1848,7 +1848,9 @@ local function dm_apply_options(o)
 end
 
 local function dm_active()
-  return S.danmaku.enabled and S.danmaku.visible and #DM.list > 0
+  -- `remote` means a native overlay owns the drawing; the panel values below
+  -- still come from this same payload, so only the painting is skipped.
+  return S.danmaku.enabled and S.danmaku.visible and not S.danmaku.remote and #DM.list > 0
 end
 
 local function dm_wipe()
@@ -2045,6 +2047,7 @@ mp.register_script_message("danmaku", function(raw)
   S.danmaku.visible = d.visible ~= false
   S.danmaku.info = d.info
   S.danmaku.episode = d.episode
+  S.danmaku.remote = d.remote == true
   dm_apply_options(d)
   DM.list = {}
   DM.first, DM.last_pos, DM.last_drawn = 1, -1, -1

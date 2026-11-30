@@ -1619,6 +1619,8 @@
   "danmakuSyncSpeed": "Match playback speed",
   "danmakuSyncSpeedHint": "Slow comments down or speed them up with the video",
   "danmakuBold": "Bold",
+  "danmakuNativeOverlay": "Native overlay (experimental)",
+  "danmakuNativeOverlayHint": "The picture keeps its own window; danmaku are drawn by a separate transparent window on the display clock. Turn this off if it does not help.",
   "danmakuOffset": "Timeline offset",
   "danmakuOffsetNone": "No offset",
   "danmakuSources": "Sources",
