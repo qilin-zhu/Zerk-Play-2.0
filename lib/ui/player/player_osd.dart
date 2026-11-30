@@ -133,6 +133,7 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
   bool _nextCancelled = false;
   String _lastPhase = '';
   String _pushedPhase = '';
+  bool _pushedVisible = true;
   DanmakuAnime? _pendingAnime;
   late final _countdown = AnimationController(vsync: this)
     ..addStatusListener((s) => s == AnimationStatus.completed ? _playNext() : null);
@@ -147,6 +148,10 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
   /// Whether the native overlay is currently shown. Null before the first
   /// decision, so the bridge is only called on real transitions.
   bool? _nativeOverlay;
+
+  /// True while a panel drawn by the Lua script is open. Those panels live
+  /// inside the video child window, i.e. underneath the native overlay.
+  bool _luaPanel = false;
 
   /// Only the switch matters here, not the rest of the settings.
   bool _nativeSetting = false;
@@ -226,6 +231,7 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
   void _pushDanmaku() {
     if (!mounted) return;
     _pushedPhase = model.phase;
+    _pushedVisible = _danmaku.visible;
     final s = _danmaku.settings;
     final native = s.nativeOverlay && Host.isWindows;
     _nativeSetting = s.nativeOverlay;
@@ -242,6 +248,9 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
       'bottomLines': s.bottomLines,
       'info': _danmakuInfo(),
       'episode': _danmaku.matchedTitle,
+      // In remote mode the comment list below is empty on purpose; the panel
+      // still needs the real number to offer "隐藏弹幕" and to show the count.
+      'count': _danmaku.count,
       // The native window owns the drawing; the script must not paint a second
       // copy, but it still keeps the panel values it shows.
       'remote': native,
@@ -272,7 +281,11 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
   /// the overlay painting until the episode changed.
   void _onDanmakuSettings() {
     if (!mounted) return;
-    if (_danmaku.settings.nativeOverlay != _nativeSetting) return _pushDanmaku();
+    // Visibility and the switch are mirrored by the Lua panel too: leaving them
+    // local would make its label say the opposite of what is on screen.
+    if (_danmaku.settings.nativeOverlay != _nativeSetting || _danmaku.visible != _pushedVisible) {
+      return _pushDanmaku();
+    }
     if (!_nativeSetting) return;
     // Size/opacity/speed/row count all feed the native layout; reloading is
     // cheap and keeps the window in step with the panel.
@@ -289,6 +302,7 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
         // user moved to another page, otherwise the text keeps floating over
         // whatever is in front.
         !_panelOpen &&
+        !_luaPanel &&
         _onScreen;
     if (_nativeOverlay == on) return;
     _nativeOverlay = on;
@@ -340,6 +354,22 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
   /// then sends back the show it picked, then the episode.
   Future<void> _onDanmakuCommand(String command) async {
     if (!mounted) return;
+    // The Lua panels are painted under the native window, so they have to be
+    // able to take it out of the way — and to flip visibility, which used to
+    // only move the (invisible, in native mode) Lua layer.
+    if (command.startsWith('panel:')) {
+      final open = command.endsWith('1');
+      if (_luaPanel == open) return;
+      _luaPanel = open;
+      _syncNativeOverlay();
+      return;
+    }
+    if (command.startsWith('visible:')) {
+      final on = command.endsWith('1');
+      if (_danmaku.visible == on) return;
+      _danmaku.setVisible(on);
+      return;
+    }
     if (command == 'search') return _danmakuSearch();
     if (command == 'off') return _danmaku.setEnabled(false);
     if (command.startsWith('anime:')) return _danmakuEpisodes(command.substring(6));

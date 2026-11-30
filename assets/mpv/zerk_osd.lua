@@ -506,6 +506,17 @@ local function panel_cursor(items)
   return 1
 end
 
+-- The danmaku layer may be a separate topmost window (Windows native overlay).
+-- Every panel is painted by this script, i.e. inside the video child window and
+-- therefore *under* that window, so Dart has to take the danmaku away while a
+-- panel is open. Edge-triggered from render() so every close path is covered.
+local function dm_notify_panel()
+  local open = S.panel ~= nil
+  if S.overlay_panel == open then return end
+  S.overlay_panel = open
+  send("danmaku", open and "panel:1" or "panel:0")
+end
+
 open_panel = function(kind)
   local p = { kind = kind }
   if kind == "audio" then p.title, p.items = tr("audio"), track_items("audio")
@@ -1178,6 +1189,7 @@ local function lift_subtitles(frac)
 end
 
 render = function()
+  dm_notify_panel()
   local osd_w, osd_h = mp.get_osd_size()
   trick_drawn = false
   update_band()
@@ -2038,6 +2050,9 @@ end
 dm_set_visible = function(value)
   S.danmaku.visible = value and true or false
   if S.danmaku.visible then dm_kick() else dm_wipe() end
+  -- With the native overlay the picture is not painted here, so this flag has
+  -- to travel back to Dart or the switch would look dead.
+  send("danmaku", S.danmaku.visible and "visible:1" or "visible:0")
   render()
 end
 
@@ -2066,7 +2081,9 @@ mp.register_script_message("danmaku", function(raw)
     end
   end
   table.sort(DM.list, function(a, b) return a.t < b.t end)
-  S.danmaku.count = #DM.list
+  -- The native overlay receives the comments itself and asks for an empty list
+  -- here, so count them from Dart's number instead of the (empty) local copy.
+  S.danmaku.count = tonumber(d.count) or #DM.list
   dm_layout()
   if dm_active() then dm_kick() else dm_wipe() end
   render()
