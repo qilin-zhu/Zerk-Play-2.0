@@ -1090,7 +1090,9 @@ local function draw_window_box(out)
       out[#out + 1] = rrect(x + 1, b.y + 1, WIN_BTN - 2, b.h - 2, 19,
         danger and "2B39C0" or "FFFFFF", danger and "00" or "DB")
     end
-    out[#out + 1] = icon(x + WIN_BTN / 2, 70, 17, T.white, glyphs[i], on and "00" or "26")
+    -- 22 px: the MDL2 caption glyphs sit well inside their em box, so the same
+    -- number Flutter uses for MaterialIcons reads a size smaller here.
+    out[#out + 1] = icon(x + WIN_BTN / 2, 70, 22, T.white, glyphs[i], on and "00" or "26")
     add_hit(x, b.y, x + WIN_BTN, b.y + b.h, function() send("window", ids[i]) end, "win:" .. ids[i])
   end
   return "capsule"
