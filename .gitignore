@@ -38,3 +38,6 @@ app.*.map.json
 /windows/libs/*.dll
 
 /lib/l10n/app_localizations*.dart
+
+# 本地会话记忆，不进仓库
+.workbuddy/
