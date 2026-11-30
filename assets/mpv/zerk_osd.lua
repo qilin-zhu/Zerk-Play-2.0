@@ -1782,21 +1782,52 @@ mp.observe_property("osd-dimensions", "native", function() render() end)
 mp.observe_property("user-data/zerk/fullscreen", "native", function() render() end)
 
 -- ===== danmaku =====
--- Comments are drawn as ASS events in dedicated overlays and repositioned
--- every frame, the same way uosc_danmaku does it: mpv's osd-overlay only
--- renders a still image, so the scroll has to be recomputed by us.
-local dm_low = mp.create_osd_overlay("ass-events")
-local dm_high = mp.create_osd_overlay("ass-events")
+-- Comments are ASS events in one overlay, repositioned by us on every tick.
+-- Two mpv facts shape the whole implementation:
+--
+--   * `sub/osd_libass.c` renders external overlays with
+--     `ass_render_frame(renderer, track, 0, ...)` — always timestamp 0. So
+--     `\move`/`\t` are dead weight here: the position has to be recomputed
+--     for every update, like uosc_danmaku does.
+--   * `handle_osd_redraw()` in `player/playloop.c` bails out while playing
+--     ("let OSD be redrawn naturally as part of video display"), so a frame's
+--     OSD is only re-rendered when the video presents a frame. The visible
+--     smoothness is therefore capped by the video frame rate; what we *can*
+--     control is (a) how expensive each of those renders is and (b) whether
+--     the position sampled for a frame is fresh or stale-by-up-to-one-tick.
+--
+-- Hence: a single overlay (two full-screen ASS layers cost two renders per
+-- frame), style/escape/width precomputed once per comment, a cursor instead of
+-- scanning all ~10k comments every tick, and a 60 Hz tick that skips itself
+-- while `time-pos` has not moved. A 24 Hz timer beating against 23.976 fps
+-- frames sampled the position at drifting offsets — that irregular step is
+-- what reads as judder.
+local dm_osd = mp.create_osd_overlay("ass-events")
 local dm_timer = nil
 local DM = {
   list = {},
+  -- Index of the first comment that has not scrolled off yet: everything
+  -- before it is skipped, so a tick costs O(on screen) instead of O(episode).
+  first = 1,
+  last_pos = -1,
+  last_drawn = -1,
   -- Display options, overwritten by the payload from Dart.
   font = 44, line = 52, dur = 11,
   top_h = 52, scroll_h = 260, bottom_h = 156,
   opacity = 1.0, bold = false,
+  -- `{\bord2\shad0\fn…\fs…\alpha…}` shared by every comment.
+  style = "",
+  -- 每帧复用的 ASS 事件表，别在滚动时每秒新造 60 个表让 GC 收。
+  buf = {},
 }
 local DM_W, DM_H = 1920, 1080
 local DM_BASE_FONT, DM_BASE_DUR = 44, 11
+
+local function dm_apply_style()
+  local alpha = string.format("%02X", math.floor((1 - DM.opacity) * 255 + 0.5))
+  DM.style = string.format("\\bord2\\shad0\\fn%s\\fs%d\\b%d\\alpha&H%s&",
+    T.font, DM.font, DM.bold and 1 or 0, alpha)
+end
 
 local function dm_apply_options(o)
   o = o or {}
@@ -1812,6 +1843,8 @@ local function dm_apply_options(o)
   DM.dur = DM_BASE_DUR / speed
   DM.opacity = math.max(0.1, math.min(1.0, tonumber(o.opacity) or 1.0))
   DM.bold = o.bold == true
+  dm_apply_style()
+  dm_osd.res_x, dm_osd.res_y, dm_osd.z = DM_W, DM_H, -2
 end
 
 local function dm_active()
@@ -1819,8 +1852,8 @@ local function dm_active()
 end
 
 local function dm_wipe()
-  dm_low:remove()
-  dm_high:remove()
+  dm_osd:remove()
+  DM.first, DM.last_pos, DM.last_drawn = 1, -1, -1
 end
 
 local function dm_width(s)
@@ -1921,31 +1954,68 @@ end
 local function dm_draw()
   local pos = prop("time-pos", 0)
   if not pos then return end
-  local low, high = {}, {}
-  local alpha = string.format("%02X", math.floor((1 - DM.opacity) * 255 + 0.5))
-  local style = string.format("\\fn%s\\fs%d\\b%d\\bord2\\shad0\\alpha&H%s&", T.font, DM.font, DM.bold and 1 or 0, alpha)
-  for _, c in ipairs(DM.list) do
-    if c.y and not c.dropped and c.t <= pos and c.end_time >= pos then
-      local color = dm_color(c.color)
-      if c.kind == 4 or c.kind == 5 then
-        high[#high + 1] = string.format(
-          "{\\an8\\pos(%d,%.1f)%s\\c&H%s&}%s",
-          math.floor(DM_W / 2), c.y, style, color, esc(c.text))
-      else
-        local progress = (pos - c.t) / DM.dur
-        local x = DM_W - progress * (DM_W + c.len)
-        low[#low + 1] = string.format(
-          "{\\an7\\pos(%.1f,%.1f)%s\\c&H%s&}%s",
-          x, c.y, style, color, esc(c.text))
-      end
+  -- 60 Hz ticking is only there to sample a fresh position for the frame the
+  -- video is about to present; if the clock has not moved, the picture we
+  -- would build is byte-for-byte the same one.
+  if pos == DM.last_drawn then return end
+  DM.last_drawn = pos
+
+  local list, n = DM.list, #DM.list
+  -- 光标只保证「往前走」时是对的：seek 或者时间戳回退就重定位。重定位用二分
+  -- （弹幕按 t 排好序，一条最长也就 DM.dur 秒，往前看 30 秒足够了），
+  -- 否则从 1 线性扫过上万条能直接把这一帧拖长。
+  local delta = pos - DM.last_pos
+  if delta > 0.5 or delta < -0.05 then
+    local from, lo, hi = pos - 30, 1, n
+    while lo < hi do
+      local mid = math.floor((lo + hi) / 2)
+      if list[mid].t < from then lo = mid + 1 else hi = mid end
+    end
+    DM.first = lo
+  end
+  DM.last_pos = pos
+
+  local first = DM.first
+  while first <= n and (list[first].end_time or 0) < pos do first = first + 1 end
+  DM.first = first
+
+  local out, k = DM.buf, 0
+  local style, cx = DM.style, math.floor(DM_W / 2)
+
+  -- 滚动弹幕：同一份 ASS 里先写的画在下面，所以两遍循环排完再拼一次。
+  for i = first, n do
+    local c = list[i]
+    if c.t > pos then break end
+    if c.y and not c.dropped and c.end_time >= pos and c.kind ~= 4 and c.kind ~= 5 then
+      local x = DM_W - (pos - c.t) / DM.dur * (DM_W + c.len)
+      k = k + 1
+      out[k] = "{\\an7\\pos(" .. math.floor(x + 0.5) .. "," .. c.y .. ")" .. style .. c.color .. "}" .. c.esc
     end
   end
-  dm_low.res_x, dm_low.res_y, dm_low.z = DM_W, DM_H, -2
-  dm_low.data = table.concat(low, "\n")
-  dm_low:update()
-  dm_high.res_x, dm_high.res_y, dm_high.z = DM_W, DM_H, -1
-  dm_high.data = table.concat(high, "\n")
-  dm_high:update()
+  -- 顶部 / 底部：排在滚动之后，盖在滚动弹幕上面。
+  for i = first, n do
+    local c = list[i]
+    if c.t > pos then break end
+    if c.y and not c.dropped and c.end_time >= pos and (c.kind == 4 or c.kind == 5) then
+      k = k + 1
+      out[k] = "{\\an8\\pos(" .. cx .. "," .. c.y .. ")" .. style .. c.color .. "}" .. c.esc
+    end
+  end
+
+  -- 缓冲区复用：concat 只取前 k 条，表本身不重新分配
+  dm_osd.data = table.concat(out, "\n", 1, k)
+  dm_osd:update()
+end
+
+-- OSD 只在视频出新帧时才会重画（见文件头），所以这里比帧率快一拍就能保证
+-- 每一帧取到的是「刚刚」的位置，而不是最多 41 ms 前的旧位置。
+local dm_hz_cache = 0
+local function dm_hz()
+  if dm_hz_cache > 0 then return dm_hz_cache end
+  local fps = tonumber(prop("display-fps", 0)) or 0
+  if fps < 24 then fps = 60 end
+  dm_hz_cache = math.max(24, math.min(60, fps))
+  return dm_hz_cache
 end
 
 local function dm_tick()
@@ -1955,7 +2025,7 @@ local function dm_tick()
     return
   end
   dm_draw()
-  if not prop("pause", false) then dm_timer = mp.add_timeout(1 / 24, dm_tick) end
+  if not prop("pause", false) then dm_timer = mp.add_timeout(1 / dm_hz(), dm_tick) end
 end
 
 local function dm_kick()
@@ -1977,15 +2047,17 @@ mp.register_script_message("danmaku", function(raw)
   S.danmaku.episode = d.episode
   dm_apply_options(d)
   DM.list = {}
+  DM.first, DM.last_pos, DM.last_drawn = 1, -1, -1
   for _, c in ipairs(type(d.comments) == "table" and d.comments or {}) do
     local t = tonumber(c.t)
     local text = c.text
     if t and text and text ~= "" then
+      -- 转义、量宽、颜色标签都是不变的：每条只算一次，别放到每帧里做。
       DM.list[#DM.list + 1] = {
         t = t,
-        text = text,
+        esc = esc(text),
+        color = "\\c&H" .. dm_color(tonumber(c.color) or 0xFFFFFF) .. "&",
         kind = tonumber(c.kind) or 1,
-        color = tonumber(c.color) or 0xFFFFFF,
         len = dm_width(text),
       }
     end
@@ -2018,7 +2090,10 @@ mp.observe_property("osd-dimensions", "native", function()
   if w and h and h > 0 and math.abs(w / h - DM_W / DM_H) > 0.01 then
     local height = math.floor(DM_W / (w / h) + 0.5)
     DM_H = height
+    dm_osd.res_x, dm_osd.res_y = DM_W, DM_H
   end
+  dm_hz_cache = 0 -- 换了屏幕 / 刷新率，重新问一次 display-fps
+  DM.last_drawn = -1
   if dm_active() then dm_kick() end
 end)
 

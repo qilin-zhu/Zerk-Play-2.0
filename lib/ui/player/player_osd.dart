@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/host.dart';
 import '../../l10n/l10n.dart';
 import '../../playback/danmaku/danmaku_api.dart';
 import '../../playback/danmaku/danmaku_layer.dart';
@@ -892,7 +893,16 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
             ),
           // Sits above the video (a native window on the mpv backend) and below
           // the controls, and never takes pointer events.
-          if (!loading && !error)
+          //
+          // Not on Windows: there the video is a WS_CHILD window pushed to the
+          // top of the window's z-order, so *nothing* Flutter paints in the
+          // player is visible — the mpv Lua OSD draws the whole UI, danmaku
+          // included. Building this layer anyway meant laying out and
+          // rasterising every comment (`toImageSync`) and repainting three
+          // CustomPaints at 60 Hz behind an opaque window; that stolen CPU is
+          // what made the visible danmaku drop frames. It still runs on
+          // Android/Linux, where Flutter really is the renderer.
+          if (!loading && !error && !Host.isWindows)
             Positioned.fill(child: IgnorePointer(child: DanmakuLayer(model: model, session: _danmaku))),
           if (!loading && !error && s.buffering && !s.paused)
             const Center(child: SizedBox(width: 72, height: 72, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 5))),
