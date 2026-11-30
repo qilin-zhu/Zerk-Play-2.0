@@ -77,6 +77,11 @@ local ICON = WINDOWS and {
   channels = "\238\159\180",
   swap = "\238\163\171",
   danmaku = "\238\162\189",
+  -- Segoe MDL2 / Fluent caption glyphs, same ones the system draws.
+  minimize = "\238\164\161",
+  win_maximize = "\238\164\162",
+  win_restore = "\238\164\163",
+  win_close = "\238\162\187",
 } or {
   play = "\238\147\139",
   pause = "\238\145\188",
@@ -188,12 +193,19 @@ local function scrim(y1, y2, alpha, blur)
     string.format("m %d %d l %d %d l %d %d l %d %d", -200, R(y1), W + 200, R(y1), W + 200, R(y2), -200, R(y2)))
 end
 
-local function add_hit(x1, y1, x2, y2, fn, key) S.hits[#S.hits + 1] = { x1, y1, x2, y2, fn, key = key } end
+-- `hover_only` hits wake something on hover but do not take the click: the
+-- corner capsule's footprint must reveal the buttons without stealing the
+-- pause click that the same area has always had.
+local function add_hit(x1, y1, x2, y2, fn, key, hover_only)
+  S.hits[#S.hits + 1] = { x1, y1, x2, y2, fn, key = key, hover_only = hover_only }
+end
 
-local function hit_at(x, y)
+local function hit_at(x, y, buttons_only)
   for i = #S.hits, 1, -1 do
     local h = S.hits[i]
-    if x >= h[1] and x <= h[3] and y >= h[2] and y <= h[4] then return h end
+    if (not buttons_only or not h.hover_only) and x >= h[1] and x <= h[3] and y >= h[2] and y <= h[4] then
+      return h
+    end
   end
   return nil
 end
@@ -1032,6 +1044,58 @@ end
 
 local label_w
 
+-- Window capsule --------------------------------------------------------------
+--
+-- On Windows the video child window sits above the Flutter layer, so the
+-- corner clock Flutter draws on the media wall never sees the mouse here:
+-- every pointer event lands in mpv. That leaves a frameless window with no
+-- way to be minimised or closed while a video is up, so the OSD draws the
+-- same three-button capsule in the clock's place, waking when the pointer is
+-- on its footprint. Same geometry as `window_corner.dart` (164 x 40, three
+-- 54 px glyphs) so the corner does not change shape between the two.
+local WIN_BTN, WIN_HGT = 54, 40
+
+local function win_box()
+  if not WINDOWS then return nil end
+  local w = WIN_BTN * 3 + 2
+  local x2 = W - 80
+  return { x = x2 - w, y = 70 - WIN_HGT / 2, w = w, h = WIN_HGT, x2 = x2 }
+end
+
+local function win_hot()
+  local h = S.hover
+  return h == "corner" or (h ~= nil and h:sub(1, 4) == "win:")
+end
+
+-- Returns "clock" when the plain time was drawn, "capsule" when the buttons
+-- replaced it, nil when the platform has no capsule at all (the caller then
+-- draws the clock itself).
+local function draw_window_box(out)
+  local b = win_box()
+  if not b then return nil end
+  add_hit(b.x - 8, b.y - 8, b.x2 + 8, b.y + b.h + 8, nil, "corner", true)
+  if not win_hot() then
+    out[#out + 1] = text(b.x2, 70, 6, 34, T.white, os.date("%H:%M"), { font = T.font_semibold })
+    return "clock"
+  end
+  out[#out + 1] = rrect(b.x, b.y, b.w, b.h, 20, "000000", "66")
+  local full = prop("user-data/zerk/fullscreen", "no") == "yes"
+  local ids = { "min", "max", "close" }
+  local glyphs = { ICON.minimize, full and ICON.win_restore or ICON.win_maximize, ICON.win_close }
+  for i = 1, 3 do
+    local x = b.x + 1 + (i - 1) * WIN_BTN
+    local on = S.hover == "win:" .. ids[i]
+    local danger = ids[i] == "close"
+    if on then
+      out[#out + 1] = rrect(x + 1, b.y + 1, WIN_BTN - 2, b.h - 2, 19,
+        danger and "2B39C0" or "FFFFFF", danger and "00" or "DB")
+    end
+    out[#out + 1] = icon(x + WIN_BTN / 2, 70, 17, T.white, glyphs[i], on and "00" or "26")
+    add_hit(x, b.y, x + WIN_BTN, b.y + b.h, function() send("window", ids[i]) end, "win:" .. ids[i])
+  end
+  return "capsule"
+end
+
 local function draw_skip_intro(out, pos)
   local lit_now = not S.visible or (S.pointer and S.hover == "card")
   local a, b = S.seg.introStart, S.seg.introEnd
@@ -1233,8 +1297,9 @@ render = function()
     out[#out + 1] = scrim(-200, 90, 0x50, 70)
     out[#out + 1] = text(80, H - 300, 1, 52, T.white, esc(S.title), { font = T.font_semibold })
     if S.subtitle ~= "" then out[#out + 1] = text(80, H - 248, 1, 30, T.dim, esc(S.subtitle)) end
-    out[#out + 1] = text(W - 80, 70, 6, 34, T.white, os.date("%H:%M"), { font = T.font_semibold })
-    draw_video_badges(out, W - 80 - 120, 70)
+    local corner = draw_window_box(out)
+    if corner == nil then out[#out + 1] = text(W - 80, 70, 6, 34, T.white, os.date("%H:%M"), { font = T.font_semibold }) end
+    if corner ~= "capsule" then draw_video_badges(out, W - 80 - 120, 70) end
     local back_focused = lit("back", S.area == "top" and not S.panel)
     if back_focused then out[#out + 1] = circle(112, 70, 32, T.white) end
     out[#out + 1] = icon(112, 70, 28, back_focused and "141414" or T.white, ICON.back)
@@ -1613,7 +1678,7 @@ mp.add_forced_key_binding("MBTN_LEFT", "zerk-click", function()
   if S.phase ~= "playing" then return end
   S.pointer = true
   local x, y = mouse_virtual()
-  local h = hit_at(x, y)
+  local h = hit_at(x, y, true)
   if h then
     h[5](x, y)
     touch(); render(); update_hover(); refresh()

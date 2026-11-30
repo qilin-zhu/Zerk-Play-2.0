@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../../core/host.dart';
 import '../../core/log/app_log.dart';
@@ -310,6 +311,11 @@ final class MpvBackend implements PlayerBackend, VolumeControl {
             unawaited(_sendTrick(args.elementAtOrNull(2)));
           case 'fullscreen':
             unawaited(_toggleFullscreen());
+          case 'window':
+            // The OSD corner capsule (minimise / maximise / close). Windows
+            // only: the video child window owns the mouse during playback, so
+            // the Flutter corner above it can never be hovered there.
+            unawaited(_windowCommand(args.elementAtOrNull(2)));
           case 'danmaku':
             // The Lua panel asking for a search, an episode, or to be turned off.
             _curtain.onDanmakuCommand?.call(args.elementAtOrNull(2) ?? '');
@@ -573,6 +579,30 @@ final class MpvBackend implements PlayerBackend, VolumeControl {
     final fs = await NativeWindow.toggleFullScreen();
     _mpv.setProperty('user-data/zerk/fullscreen', fs ? 'yes' : 'no');
     await VideoHost.focus();
+  }
+
+  /// The OSD corner capsule. `max` mirrors the Flutter corner exactly: leave
+  /// full screen first (a monitor-sized window has nothing to maximise), then
+  /// toggle maximise.
+  Future<void> _windowCommand(String? cmd) async {
+    if (!Host.isWindows) return;
+    AppLog.write('[win] osd capsule: $cmd');
+    switch (cmd) {
+      case 'min':
+        await windowManager.minimize();
+      case 'max':
+        if (await NativeWindow.isFullScreen()) {
+          await NativeWindow.setFullScreen(false);
+          _mpv.setProperty('user-data/zerk/fullscreen', 'no');
+          await VideoHost.focus();
+        } else if (await windowManager.isMaximized()) {
+          await windowManager.unmaximize();
+        } else {
+          await windowManager.maximize();
+        }
+      case 'close':
+        await windowManager.close();
+    }
   }
 
   Future<void> _loadUserConfig() async {
