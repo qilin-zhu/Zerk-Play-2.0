@@ -8,7 +8,7 @@ import '../host.dart';
 import 'log_sink.dart';
 
 abstract final class AppLog {
-  static const appVersion = '2.10.35+84';
+  static const appVersion = '2.10.36+85';
 
   static LogSink? _sink;
   static DebugPrintCallback? _console;
