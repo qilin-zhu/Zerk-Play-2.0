@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
+import '../../core/log/app_log.dart';
 import 'danmaku_source.dart';
 
 /// One bullet comment, positioned on the playback timeline.
@@ -65,12 +66,7 @@ final class DanmakuEpisode {
 /// address was pasted from a browse page we fall back to the origin once, so a
 /// wrong suffix costs a single extra request instead of a broken feature.
 final class DanmakuApi {
-  DanmakuApi({
-    required this.server,
-    this.appId = '',
-    this.appSecret = '',
-    http.Client? client,
-  }) : _client = client ?? http.Client();
+  DanmakuApi({required this.server, this.appId = '', this.appSecret = ''});
 
   factory DanmakuApi.of(DanmakuSource source) => DanmakuApi(
         server: source.baseUrl,
@@ -81,7 +77,6 @@ final class DanmakuApi {
   final String server;
   final String appId;
   final String appSecret;
-  final http.Client _client;
 
   static const _timeout = Duration(seconds: 12);
 
@@ -91,6 +86,20 @@ final class DanmakuApi {
   String get base => _base.isEmpty ? server.trim().replaceAll(RegExp(r'/+$'), '') : _base;
 
   bool get _signed => appId.trim().isNotEmpty && appSecret.trim().isNotEmpty;
+
+  /// One connection per request. The self-hosted `danmu_api` deployments this
+  /// feature talks to have shipped keep-alive implementations that answer the
+  /// second request on a reused socket with HTTP 500 (11/2026), which silently
+  /// emptied every episode; a fresh connection is immune and costs one LAN
+  /// handshake per call.
+  Future<http.Response> _run(Future<http.Response> Function(http.Client) op) async {
+    final client = http.Client();
+    try {
+      return await op(client);
+    } finally {
+      client.close();
+    }
+  }
 
   /// `X-Signature` is base64 of the raw SHA-256 digest over
   /// `appId + timestamp + path + appSecret`, where path has no query string.
@@ -105,25 +114,30 @@ final class DanmakuApi {
       ..['X-Signature'] = base64.encode(digest.bytes);
   }
 
-  Future<http.Response> _post(String path, Object body) async {
-    final sent = await _client
-        .post(
-          Uri.parse('${base}$path'),
-          headers: {..._headers(path), 'content-type': 'application/json'},
-          body: jsonEncode(body),
-        )
-        .timeout(_timeout);
-    return _retryIfMissing(sent, path, () => _post(path, body));
+  Future<http.Response> _post(String path, Object body) {
+    return _run((client) async {
+      final sent = await client
+          .post(
+            Uri.parse('${base}$path'),
+            headers: {..._headers(path), 'content-type': 'application/json'},
+            body: jsonEncode(body),
+          )
+          .timeout(_timeout);
+      return _retryIfMissing(sent, path, () => _post(path, body));
+    });
   }
 
-  Future<http.Response> _get(String path, [Map<String, String>? query]) async {
-    Uri uri() {
-      final u = Uri.parse('${base}$path');
-      return query == null ? u : u.replace(queryParameters: query);
-    }
+  Future<http.Response> _get(String path, [Map<String, String>? query]) {
+    return _run((client) async {
+      Uri uri() {
+        final u = Uri.parse('${base}$path');
+        return query == null ? u : u.replace(queryParameters: query);
+      }
 
-    final sent = await _client.get(uri(), headers: _headers(path)).timeout(_timeout);
-    return _retryIfMissing(sent, path, () => _get(path, query));
+      final sent =
+          await client.get(uri(), headers: _headers(path)).timeout(_timeout);
+      return _retryIfMissing(sent, path, () => _get(path, query));
+    });
   }
 
   /// `danmu_api` serves the API under its token, so a browse-page URL 404s.
@@ -167,9 +181,14 @@ final class DanmakuApi {
         'fileSize': 0,
         'matchMode': 'hashAndFileName',
       });
-      if (res.statusCode != 200) return (episodeId: null, title: null);
+      if (res.statusCode != 200) {
+        _log('match $fileName -> HTTP ${res.statusCode}', '');
+        return (episodeId: null, title: null);
+      }
       final body = jsonDecode(utf8.decode(res.bodyBytes));
-      if (body is! Map || body['isMatched'] != true) return (episodeId: null, title: null);
+      if (body is! Map || body['isMatched'] != true) {
+        return (episodeId: null, title: null);
+      }
       final matches = body['matches'];
       if (matches is! List || matches.isEmpty) return (episodeId: null, title: null);
       for (final m in matches) {
@@ -259,7 +278,10 @@ final class DanmakuApi {
     final path = '/api/v2/comment/$episodeId';
     try {
       final res = await _get(path, {'withRelated': 'true', 'chConvert': '1'});
-      if (res.statusCode != 200) return const [];
+      if (res.statusCode != 200) {
+        _log('comment/$episodeId -> HTTP ${res.statusCode}', '');
+        return const [];
+      }
       final body = jsonDecode(utf8.decode(res.bodyBytes));
       if (body is! Map) return const [];
       final raw = body['comments'];
@@ -292,12 +314,9 @@ final class DanmakuApi {
   }
 
   static void _log(String what, Object error) {
-    assert(() {
-      // ignore: avoid_print
-      print('[danmaku] $what: $error');
-      return true;
-    }());
+    // Fetch failures used to be assert-only prints, invisible in release and
+    // in the log file; a dead source then looked identical to "no danmaku for
+    // this episode". Every failure goes to the log now.
+    AppLog.write('[danmaku] $what: $error');
   }
-
-  void close() => _client.close();
 }

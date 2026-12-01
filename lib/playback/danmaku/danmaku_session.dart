@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../../core/log/app_log.dart';
 import '../media3/osd_model.dart';
 import 'danmaku_api.dart';
 import 'danmaku_settings.dart';
@@ -153,10 +154,17 @@ class DanmakuSession extends ChangeNotifier {
       try {
         final result = await api.match(name);
         final id = result.episodeId;
-        if (id == null) continue;
+        if (id == null) {
+          AppLog.write('[danmaku] $name @ ${source.host}: no match');
+          continue;
+        }
         final list = await api.comments(id);
-        if (list.isEmpty) continue;
+        if (list.isEmpty) {
+          AppLog.write('[danmaku] $name @ ${source.host}: episode $id has no comments');
+          continue;
+        }
         if (_disposed) return;
+        AppLog.write('[danmaku] $name @ ${source.host}: episode $id, ${list.length} comments');
         matchedSource = source;
         matchedTitle = result.title ?? name;
         comments = list;
@@ -169,7 +177,6 @@ class DanmakuSession extends ChangeNotifier {
       } catch (e) {
         error = '$e';
       } finally {
-        api.close();
       }
     }
 
@@ -240,7 +247,6 @@ class DanmakuSession extends ChangeNotifier {
       } catch (e) {
         error = '$e';
       } finally {
-        api.close();
       }
     }
     return out;
@@ -256,7 +262,6 @@ class DanmakuSession extends ChangeNotifier {
       error = '$e';
       return const [];
     } finally {
-      api.close();
     }
   }
 
@@ -285,7 +290,6 @@ class DanmakuSession extends ChangeNotifier {
       _notify();
       return false;
     } finally {
-      api.close();
     }
   }
 

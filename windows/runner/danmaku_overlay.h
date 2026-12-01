@@ -6,8 +6,11 @@
 #include <flutter/method_channel.h>
 #include <windows.h>
 
-#include <d2d1.h>
+#include <d2d1_1.h>
+#include <d3d11.h>
+#include <dcomp.h>
 #include <dwrite.h>
+#include <dxgi1_2.h>
 #include <wrl/client.h>
 
 #include <atomic>
@@ -78,6 +81,24 @@ class DanmakuOverlay {
   void Layout(int width, int height);
   void Render(double position);
 
+  // On the display clock the whole cost used to be CPU work: a software D2D
+  // redraw of a full-screen 32bpp DIB followed by UpdateLayeredWindow copying
+  // it again for the compositor. At 3840x2160 that moves ~66 MB per frame and
+  // the scroll visibly drops frames on 4K TVs. The GPU path keeps the very
+  // same window and draw list but composites through DirectComposition: text
+  // bitmaps live on the GPU, each frame is only draw commands, and the swap
+  // chain content reaches DWM without a single byte copied by this process.
+  // The software path stays as the fallback whenever D3D11 or DComp cannot be
+  // created (or the device is lost mid-playback).
+  bool EnsureGpuPipeline(int width, int height);
+  void ResizeGpu(int width, int height);
+  void DropGpu();
+  void RenderGpu(double position);
+  Microsoft::WRL::ComPtr<ID2D1Bitmap> BuildGpuTextBitmap(Item& item,
+                                                         float font_px,
+                                                         float border);
+  void PublishStats(double frame_seconds, bool gpu);
+
   /// Font size for a 1080p-referenced request, already corrected for the
   /// difference between DirectWrite's em size and the ascent+descent cell that
   /// libass (and therefore the Lua OSD) calls the font size.
@@ -118,7 +139,7 @@ class DanmakuOverlay {
   std::atomic<double> clock_pos_{0};
   std::atomic<double> clock_stamp_{0};
   std::atomic<double> clock_rate_{1};
-  std::atomic<double> clock_playing_{false};
+  std::atomic<bool> clock_playing_{false};
   std::atomic<bool> clock_reset_{true};
   std::atomic<bool> dirty_{true};
 
@@ -140,6 +161,35 @@ class DanmakuOverlay {
   HGDIOBJ old_bitmap_ = nullptr;
   void* dib_bits_ = nullptr;
   bool com_ready_ = false;
+
+  // GPU pipeline, tried first; any failure below falls back to the software
+  // surface above. Everything here is render-thread only.
+  bool gpu_ready_ = false;
+  bool gpu_failed_ = false;
+  int swap_w_ = 0;
+  int swap_h_ = 0;
+  unsigned stats_frames_ = 0;
+  double stats_start_ = 0;
+  double stats_render_ms_ = 0;
+  // One bad statistic is worth a screenshot: per-window counters the Dart side
+  // logs every 5 s, so a "no danmaku" report says which stage came up empty.
+  unsigned stats_build_fail_ = 0;
+  unsigned stats_drawn_ = 0;
+  // Last frame's rejection counts: [0] not yet on screen, [1] already past,
+  // [2] wrong pass, [3] off-screen x, [4] bitmap missing.
+  unsigned stats_rejects_[5] = {};
+  long stats_build_hr_ = 0;
+  long stats_frame_hr_ = 0;
+  long stats_present_hr_ = 0;
+  bool diag_marker_ = false;
+  Microsoft::WRL::ComPtr<ID3D11Device> d3d_;
+  Microsoft::WRL::ComPtr<IDXGISwapChain1> swap_;
+  Microsoft::WRL::ComPtr<ID2D1Device> d2d_device_;
+  Microsoft::WRL::ComPtr<ID2D1DeviceContext> ctx_;
+  Microsoft::WRL::ComPtr<ID2D1Bitmap1> backbuffer_;
+  Microsoft::WRL::ComPtr<IDCompositionDevice> dcomp_;
+  Microsoft::WRL::ComPtr<IDCompositionTarget> dcomp_target_;
+  Microsoft::WRL::ComPtr<IDCompositionVisual> dcomp_visual_;
 };
 
 #endif  // RUNNER_DANMAKU_OVERLAY_H_
