@@ -21,7 +21,7 @@ final class DanmakuSettings {
     this.bottomLines = 3,
     this.lineGap = 4,
     this.rememberManual = true,
-    this.nativeOverlay = false,
+    this.nativeOverlay = true,
   });
 
   final bool enabled;
@@ -49,8 +49,8 @@ final class DanmakuSettings {
   final bool rememberManual;
 
   /// Windows only: paint danmaku in a click-through native window that runs on
-  /// the display clock instead of the video clock. Off by default — the mpv
-  /// Lua OSD keeps drawing as before until this is switched on.
+  /// the display clock instead of the video clock. On by default; switching it
+  /// off falls back to the mpv Lua OSD, which draws at the video's frame rate.
   final bool nativeOverlay;
 
   List<DanmakuSource> get usableSources => [
@@ -162,17 +162,37 @@ final class DanmakuSettings {
     );
   }
 
-  static const _key = 'danmaku.settings.v1';
+  /// v2: the native overlay stopped being experimental, so the field is now on
+  /// for everyone. Settings written under the v1 key recorded the old `false`
+  /// default for users who never touched the switch, which is nearly all of
+  /// them; migrating once with the overlay on keeps the setting honest instead
+  /// of leaving a stale `false` behind. Turning it off afterwards sticks.
+  static const _key = 'danmaku.settings.v2';
+  static const _legacyKey = 'danmaku.settings.v1';
 
   static Future<DanmakuSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_key);
-    if (raw == null) return const DanmakuSettings();
-    try {
-      return DanmakuSettings.fromJson(jsonDecode(raw) as Map<String, dynamic>);
-    } catch (_) {
-      return const DanmakuSettings();
+    if (raw != null) {
+      try {
+        return DanmakuSettings.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+      } catch (_) {
+        return const DanmakuSettings();
+      }
     }
+    final legacy = prefs.getString(_legacyKey);
+    if (legacy != null) {
+      try {
+        final settings = DanmakuSettings.fromJson(
+          jsonDecode(legacy) as Map<String, dynamic>,
+        ).copyWith(nativeOverlay: true);
+        await settings.save();
+        return settings;
+      } catch (_) {
+        return const DanmakuSettings();
+      }
+    }
+    return const DanmakuSettings();
   }
 
   Future<void> save() async {
