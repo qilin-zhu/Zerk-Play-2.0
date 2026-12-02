@@ -22,6 +22,7 @@ class PosterCard extends StatelessWidget {
     this.width = Zs.posterWidth,
     this.marked,
     this.focusNode,
+    this.cornerBadge,
   });
 
   final EmbyItem item;
@@ -33,6 +34,10 @@ class PosterCard extends StatelessWidget {
 
   final String? marked;
   final FocusNode? focusNode;
+
+  /// 左上角的角标。语音搜索结果用它标编号（「播放第三个」），右上角已被
+  /// 未看计数 / 已看勾占用，左上角一直是空的。
+  final Widget? cornerBadge;
 
   @override
   Widget build(BuildContext context) {
@@ -63,6 +68,12 @@ class PosterCard extends StatelessWidget {
                       icon: item.isSeries ? Icons.tv_rounded : item.isCollection ? Icons.collections_bookmark_outlined : Icons.movie_outlined),
                 ),
                 _StatusBadge(item: item),
+                if (cornerBadge != null)
+                  Positioned(
+                    top: 10,
+                    left: 10,
+                    child: IgnorePointer(child: cornerBadge!),
+                  ),
                 if (marked != null)
                   Positioned(
                     left: 0,

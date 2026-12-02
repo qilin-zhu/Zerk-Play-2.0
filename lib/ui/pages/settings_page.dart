@@ -38,6 +38,7 @@ import '../widgets/update_dialog.dart';
 import '../widgets/value_slider.dart';
 import 'fnos_test_page.dart';
 import 'home_collections_page.dart';
+import 'voice_sim_page.dart';
 
 enum _Section {
   playback(Icons.play_circle_outline_rounded),
@@ -830,6 +831,14 @@ class _SettingsPageState extends State<SettingsPage> {
             icon: Icons.dns_rounded,
             onSelect: () => Navigator.of(context).push(
               tvRoute<void>(const FnosTestPage(), name: 'settings/fnos-test'),
+            ),
+          ),
+          SettingActionRow(
+            title: l10n.voiceSimTitle,
+            subtitle: l10n.voiceSimHint,
+            icon: Icons.record_voice_over_rounded,
+            onSelect: () => Navigator.of(context).push(
+              tvRoute<void>(const VoiceSimPage(), name: 'settings/voice-sim'),
             ),
           ),
           if (Host.isDesktop)

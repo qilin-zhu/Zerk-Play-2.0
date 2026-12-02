@@ -118,7 +118,7 @@ final class DanmakuApi {
     return _run((client) async {
       final sent = await client
           .post(
-            Uri.parse('${base}$path'),
+            Uri.parse('$base$path'),
             headers: {..._headers(path), 'content-type': 'application/json'},
             body: jsonEncode(body),
           )
@@ -130,7 +130,7 @@ final class DanmakuApi {
   Future<http.Response> _get(String path, [Map<String, String>? query]) {
     return _run((client) async {
       Uri uri() {
-        final u = Uri.parse('${base}$path');
+        final u = Uri.parse('$base$path');
         return query == null ? u : u.replace(queryParameters: query);
       }
 
@@ -298,8 +298,8 @@ final class DanmakuApi {
 
   /// `p` is "start, mode, colour, user"; the rest of the payload is `m`.
   static DanmakuComment? _parse(Map<Object?, Object?> entry) {
-    final text = (entry['m'] as Object?)?.toString().trim();
-    final p = (entry['p'] as Object?)?.toString();
+    final text = entry['m']?.toString().trim();
+    final p = entry['p']?.toString();
     if (text == null || text.isEmpty || text.length > 120 || p == null) return null;
     final parts = p.split(',');
     if (parts.length < 3) return null;

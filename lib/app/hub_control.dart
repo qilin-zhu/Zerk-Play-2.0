@@ -1,15 +1,19 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 
+import '../core/emby/models/emby_item.dart';
 import '../core/log/app_log.dart';
 import '../playback/playback_bus.dart';
 import '../ui/core/navigation.dart';
 import '../ui/core/playback_launcher.dart';
+import '../ui/pages/voice_search_page.dart';
 import 'app_services.dart';
 import 'hub_link.dart';
+import 'voice_intent.dart';
+import 'voice_search.dart';
 
 /// 小爱语音控制的客户端一半。
 ///
@@ -141,7 +145,7 @@ final class HubControl {
           ok = PlaybackBus.active;
         case 'search':
         case 'play':
-          ok = await _search(arg);
+          ok = await _searchOrPlay(arg);
         default:
           note = '不认识的指令 $action';
       }
@@ -149,10 +153,34 @@ final class HubControl {
       note = '$e';
       AppLog.write('[hub] control: $action failed: $e');
     }
-    final text = note ?? (ok ? '已执行 $action${arg.isEmpty ? '' : ' $arg'}' : '当前没有在播放，$action 无效');
+    // 搜索 / 播放会在执行过程中写下更具体的说明（「找到 12 条」「没搜到 x」），
+    // 别再被这里的通用文案盖掉。
+    final detailed = action == 'search' || action == 'play';
+    final text = note ??
+        (ok
+            ? (detailed && lastEvent.value.isNotEmpty
+                ? lastEvent.value
+                : '已执行 $action${arg.isEmpty ? '' : ' $arg'}')
+            : '当前没有在播放，$action 无效');
     lastEvent.value = text;
     AppLog.write('[hub] control: $text');
     unawaited(_report());
+  }
+
+  /// 诊断页用：把一句打字的话当成语音指令执行，返回给用户看的说明。
+  ///
+  /// 和真实语音走同一个 [_exec]，区别只在于语义解析：真实链路是小爱把话
+  /// 拆成 action / arg 再经 hub 下发，这里由 [parseVoiceIntent] 在本地拆。
+  Future<String> simulate(String text) async {
+    final intent = parseVoiceIntent(text);
+    if (intent == null) {
+      lastEvent.value = '没听懂：$text';
+      AppLog.write('[hub] control: simulate "$text" -> no intent');
+      return lastEvent.value;
+    }
+    AppLog.write('[hub] control: simulate "$text" -> $intent');
+    await _exec(<String, Object?>{'action': intent.action, 'arg': intent.arg});
+    return lastEvent.value;
   }
 
   bool _volume(String arg) {
@@ -166,16 +194,48 @@ final class HubControl {
 
   /// 搜索片名并开播。这条路必须用 navigator 的 context 才能起播放页，
   /// 所以放在客户端做而不是 hub 直接下发一个播放 URL。
-  Future<bool> _search(String query) async {
-    final q = query.trim();
+  ///
+  /// arg 有两种：序号（`#3` / `第三个` / `3`）表示「播放上一次结果里的第 3
+  /// 个」，其余当作片名去搜。搜索结果不直接播，而是摆到独立的语音搜索界面
+  /// 上——用户看得见编号，才能接着说「播放第几个」。
+  Future<bool> _searchOrPlay(String raw) async {
+    final q = raw.trim();
     if (q.isEmpty) return false;
     final ctx = DoubleBack.navigator?.currentContext;
     if (ctx == null || !ctx.mounted) {
       lastEvent.value = '界面还没准备好，稍后再试';
       return false;
     }
-    final services = AppServicesScope.read(ctx);
 
+    final session = VoiceSearchSession.instance;
+    final index = indexFrom(q);
+    if (index != null && session.hits.isNotEmpty) {
+      final hit = session.byIndex(index);
+      if (hit == null) {
+        lastEvent.value = '只有 ${session.hits.length} 个结果，没有第 $index 个';
+        return false;
+      }
+      return _play(ctx, hit.item);
+    }
+
+    final services = AppServicesScope.read(ctx);
+    await session.run(services.catalog, q);
+    if (session.hits.isEmpty) {
+      lastEvent.value = '没搜到「$q」';
+      return false;
+    }
+    if (!ctx.mounted) {
+      lastEvent.value = '界面已切换，放弃这次搜索';
+      return false;
+    }
+    lastEvent.value = '找到 ${session.hits.length} 条，说「播放第几个」';
+    unawaited(VoiceSearchPage.open(ctx));
+    // 只有一条命中的时候没有可选编号，直接播掉，省一句。
+    if (session.hits.length == 1) return _play(ctx, session.hits.first.item);
+    return true;
+  }
+
+  Future<bool> _play(BuildContext ctx, EmbyItem item) async {
     // 已经在放别的：先退出来，playItem 遇到正在播放会直接返回。
     if (playbackActive) {
       PlaybackBus.stop();
@@ -187,25 +247,13 @@ final class HubControl {
       lastEvent.value = '上一个播放还没退出，稍后再试';
       return false;
     }
-
-    final page = await services.catalog.query(
-      types: const ['Movie', 'Series'],
-      searchTerm: q,
-      limit: 20,
-      sortBy: 'SortName',
-    );
-    if (page.items.isEmpty) {
-      lastEvent.value = '没搜到「$q」';
-      return false;
-    }
     if (!ctx.mounted) {
       lastEvent.value = '界面已切换，放弃这次播放';
       return false;
     }
-    final hit = page.items.first;
-    lastEvent.value = '播放 ${hit.name}';
-    unawaited(playItem(ctx, hit).catchError((Object e) {
-      AppLog.write('[hub] control: play "${hit.name}" failed: $e');
+    lastEvent.value = '播放 ${item.name}';
+    unawaited(playItem(ctx, item).catchError((Object e) {
+      AppLog.write('[hub] control: play "${item.name}" failed: $e');
       return null;
     }));
     // 给播放页一点时间把 PlaybackBus 挂起来，状态上报才准。
