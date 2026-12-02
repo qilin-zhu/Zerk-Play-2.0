@@ -75,8 +75,7 @@ class _VoiceSearchPageState extends State<VoiceSearchPage> {
           listenable: _session,
           builder: (context, _) {
             final width = MediaQuery.sizeOf(context).width;
-            final columns = ((width - contentLeft - 120) / (Zs.posterWidth + Zs.cardGap)).floor().clamp(3, 8);
-            final cardW = posterGridCardWidth(width, columns);
+            final metrics = _GridMetrics.of(width, _session.hits.length);
             final movies = _session.movies;
             final shows = _session.shows;
             return CustomScrollView(
@@ -99,8 +98,7 @@ class _VoiceSearchPageState extends State<VoiceSearchPage> {
                     context,
                     title: l10n.movies,
                     hits: movies,
-                    cardW: cardW,
-                    columns: columns,
+                    metrics: metrics,
                     autofocus: true,
                   ),
                 if (shows.isNotEmpty)
@@ -108,11 +106,10 @@ class _VoiceSearchPageState extends State<VoiceSearchPage> {
                     context,
                     title: l10n.shows,
                     hits: shows,
-                    cardW: cardW,
-                    columns: columns,
+                    metrics: metrics,
                     autofocus: movies.isEmpty,
                   ),
-                const SliverToBoxAdapter(child: SizedBox(height: 140)),
+                const SliverToBoxAdapter(child: SizedBox(height: 100)),
               ],
             );
           },
@@ -150,16 +147,16 @@ class _VoiceSearchPageState extends State<VoiceSearchPage> {
     BuildContext context, {
     required String title,
     required List<VoiceHit> hits,
-    required double cardW,
-    required int columns,
+    required _GridMetrics metrics,
     required bool autofocus,
   }) {
+    final tight = metrics.cardW < 170;
     return [
       SliverToBoxAdapter(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(contentLeft, 12, 120, 16),
+          padding: EdgeInsets.fromLTRB(contentLeft, tight ? 8 : 12, 120, tight ? 10 : 16),
           child: Row(children: [
-            Text(title, style: Zt.title),
+            Text(title, style: tight ? Zt.body.copyWith(fontWeight: FontWeight.w700) : Zt.title),
             const SizedBox(width: 14),
             Text('${hits.length}', style: Zt.caption.copyWith(color: Zc.textFaint)),
           ]),
@@ -169,19 +166,22 @@ class _VoiceSearchPageState extends State<VoiceSearchPage> {
         padding: const EdgeInsets.fromLTRB(contentLeft, 0, 120, 26),
         sliver: SliverGrid(
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: columns,
-            mainAxisSpacing: 26,
+            crossAxisCount: metrics.columns,
+            mainAxisSpacing: metrics.rowGap,
             crossAxisSpacing: Zs.cardGap,
-            childAspectRatio: cardW / (cardW * 1.5 + 76),
+            childAspectRatio: metrics.aspect,
           ),
           delegate: SliverChildBuilderDelegate(
             (context, i) {
               final hit = hits[i];
               return PosterCard(
                 item: hit.item,
-                width: cardW,
+                width: metrics.cardW,
                 autofocus: autofocus && i == 0,
-                cornerBadge: _IndexBadge(number: hit.index),
+                captionAlways: true,
+                compactCaption: metrics.compact,
+                captionLines: 2,
+                cornerBadge: _IndexBadge(number: hit.index, size: metrics.badge),
                 onSelect: () => _play(hit),
               );
             },
@@ -193,21 +193,79 @@ class _VoiceSearchPageState extends State<VoiceSearchPage> {
   }
 }
 
+/// 一屏放多少张，取决于命中数。
+///
+/// 语音场景下用户是照着编号说话的（「播放第 12 个」），要是一屏只放得下
+/// 十几个、剩下的得滚动才看得见，编号就失去意义了。所以结果越多海报越小：
+/// 少的时候保留原来的尺寸，多的时候压到 132 宽，一行能站十几张。
+@immutable
+class _GridMetrics {
+  const _GridMetrics({
+    required this.cardW,
+    required this.columns,
+    required this.badge,
+    required this.rowGap,
+  });
+
+  final double cardW;
+  final int columns;
+
+  /// 左上角编号的边长：随卡片等比缩小，不然小海报上会盖住画面。
+  final double badge;
+  final double rowGap;
+
+  /// 密集网格才换小字号：卡片宽到这个程度，20 号的片名会顶满整行，后半截
+  /// 全被省略号吃掉。
+  bool get compact => cardW < 160;
+
+  /// 海报下面留给片名的高度：片名最多两行（15 号字约 39）+ 间距 + 年份。
+  /// 少给几像素 Column 就会溢出，屏幕上就是那条黄黑警示带。
+  double get _caption => compact ? 78 : 96;
+
+  double get aspect => cardW / (cardW * 1.5 + _caption);
+
+  static _GridMetrics of(double width, int count) {
+    // 每行放几张，取决于命中数：结果越多排得越密，争取让 20~30 条编号
+    // 一屏就能数完，不用滚着找「第 12 个」。
+    final wanted = count <= 12
+        ? 9
+        : count <= 24
+            ? 11
+            : count <= 40
+                ? 13
+                : 15;
+    var columns = wanted;
+    var cardW = posterGridCardWidth(width, columns);
+    // 窗口不够宽时按 108 的下限回退列数，别把海报压成邮票。
+    while (columns > 3 && cardW < 108) {
+      columns--;
+      cardW = posterGridCardWidth(width, columns);
+    }
+    return _GridMetrics(
+      cardW: cardW,
+      columns: columns,
+      badge: (cardW * 0.2).clamp(24.0, 38.0),
+      rowGap: cardW < 170 ? 12 : 26,
+    );
+  }
+}
+
 /// 海报左上角的编号：用户说「播放第三个」时报的就是这个数。
 class _IndexBadge extends StatelessWidget {
-  const _IndexBadge({required this.number});
+  const _IndexBadge({required this.number, this.size = 38});
 
   final int number;
+  final double size;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 38,
-      height: 38,
+      width: size,
+      height: size,
       alignment: Alignment.center,
       decoration: BoxDecoration(
         color: Zc.accent,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(size * 0.3),
         boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.45), blurRadius: 8)],
       ),
       child: Text(
@@ -215,7 +273,7 @@ class _IndexBadge extends StatelessWidget {
         style: Zt.title.copyWith(
           color: Colors.white,
           fontWeight: FontWeight.w800,
-          fontSize: 20,
+          fontSize: size * 0.52,
           height: 1,
         ),
       ),

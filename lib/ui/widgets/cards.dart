@@ -23,6 +23,9 @@ class PosterCard extends StatelessWidget {
     this.marked,
     this.focusNode,
     this.cornerBadge,
+    this.captionAlways = false,
+    this.compactCaption = false,
+    this.captionLines = 1,
   });
 
   final EmbyItem item;
@@ -38,6 +41,17 @@ class PosterCard extends StatelessWidget {
   /// 左上角的角标。语音搜索结果用它标编号（「播放第三个」），右上角已被
   /// 未看计数 / 已看勾占用，左上角一直是空的。
   final Widget? cornerBadge;
+
+  /// 片名一直显示，而不是聚焦时才淡入。语音搜索结果页要它：用户得先看清
+  /// 编号配的是哪部片，再说「播放第几个」。
+  final bool captionAlways;
+
+  /// 小一号的片名，给一屏要塞十几张卡片的密集网格用。
+  final bool compactCaption;
+
+  /// 片名最多几行。密集网格里片名普遍更长（比如「宝可梦：超梦的逆袭」），
+  /// 一行放不下就只看得见「宝可梦：超…」，两行才分得清是哪一部。
+  final int captionLines;
 
   @override
   Widget build(BuildContext context) {
@@ -102,7 +116,14 @@ class PosterCard extends StatelessWidget {
               ]),
             ),
           ),
-          _FocusCaption(focused: focused, title: item.name, subtitle: stacked ? context.l10n.collectionTitle : _subtitle(item)),
+          _FocusCaption(
+            focused: focused,
+            always: captionAlways,
+            compact: compactCaption,
+            lines: captionLines,
+            title: item.name,
+            subtitle: stacked ? context.l10n.collectionTitle : _subtitle(item),
+          ),
         ]),
       ),
     );
@@ -216,22 +237,48 @@ class _Corner extends StatelessWidget {
 }
 
 class _FocusCaption extends StatelessWidget {
-  const _FocusCaption({required this.focused, required this.title, this.subtitle});
+  const _FocusCaption({
+    required this.focused,
+    required this.title,
+    this.subtitle,
+    this.always = false,
+    this.compact = false,
+    this.lines = 1,
+  });
 
   final bool focused;
   final String title;
   final String? subtitle;
 
+  /// 不靠焦点也显示（语音结果的密集网格）。
+  final bool always;
+
+  /// 小一号：15 的片名 + 13 的年份。卡片压到 110~150 宽时，20 号字会顶满整行。
+  final bool compact;
+
+  /// 片名行数上限。
+  final int lines;
+
   @override
   Widget build(BuildContext context) {
     return AnimatedOpacity(
-      opacity: focused ? 1 : 0,
+      opacity: focused || always ? 1 : 0,
       duration: Zm.fast,
       child: Padding(
-        padding: const EdgeInsets.only(top: 18),
+        padding: EdgeInsets.only(top: compact ? 10 : 18),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: Zt.label),
-          if (subtitle != null) Text(subtitle!, maxLines: 1, style: Zt.caption),
+          Text(
+            title,
+            maxLines: lines,
+            overflow: TextOverflow.ellipsis,
+            style: compact ? Zt.label.copyWith(fontSize: 15, height: 1.3) : Zt.label,
+          ),
+          if (subtitle != null)
+            Text(
+              subtitle!,
+              maxLines: 1,
+              style: compact ? Zt.caption.copyWith(fontSize: 13) : Zt.caption,
+            ),
         ]),
       ),
     );
