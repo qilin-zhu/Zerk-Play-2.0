@@ -81,7 +81,7 @@ class PosterCard extends StatelessWidget {
                   fallback: TitleArt(title: item.name, subtitle: item.productionYear?.toString(),
                       icon: item.isSeries ? Icons.tv_rounded : item.isCollection ? Icons.collections_bookmark_outlined : Icons.movie_outlined),
                 ),
-                _StatusBadge(item: item),
+                _StatusBadge(item: item, compact: width < 160),
                 if (cornerBadge != null)
                   Positioned(
                     top: 10,
@@ -198,39 +198,55 @@ class CollectionStrip extends StatelessWidget {
 }
 
 class _StatusBadge extends StatelessWidget {
-  const _StatusBadge({required this.item});
+  const _StatusBadge({required this.item, this.compact = false});
 
   final EmbyItem item;
+
+  /// 密集网格里的小卡片：徽标按比例缩小，否则一个 34 的圆盘压在 110 宽
+  /// 的海报上会盖掉一大块画面，字号也显得比片名都大。
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final unwatched = item.unplayedItemCount ?? 0;
     return Positioned(
-      top: 10,
-      right: 10,
+      top: compact ? 6 : 10,
+      right: compact ? 6 : 10,
       child: item.isPlayed
-          ? const _Corner(child: Icon(Icons.check_rounded, size: 22, color: Colors.white))
+          ? _Corner(compact: compact, child: Icon(Icons.check_rounded, size: compact ? 16 : 22, color: Colors.white))
           : (item.isSeries || item.isSeason) && unwatched > 0
-              ? _Corner(child: Text('$unwatched', style: Zt.caption.copyWith(color: Colors.white, fontWeight: FontWeight.w800)))
+              ? _Corner(
+                  compact: compact,
+                  child: Text(
+                    '$unwatched',
+                    style: Zt.caption.copyWith(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                      fontSize: compact ? 13 : null,
+                      height: 1,
+                    ),
+                  ),
+                )
               : const SizedBox.shrink(),
     );
   }
 }
 
 class _Corner extends StatelessWidget {
-  const _Corner({required this.child});
+  const _Corner({required this.child, this.compact = false});
 
   final Widget child;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) => Container(
-        constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-        padding: const EdgeInsets.symmetric(horizontal: 8),
+        constraints: BoxConstraints(minWidth: compact ? 24 : 34, minHeight: compact ? 24 : 34),
+        padding: EdgeInsets.symmetric(horizontal: compact ? 5 : 8),
         alignment: Alignment.center,
         decoration: BoxDecoration(
           color: Zc.accent,
-          borderRadius: BorderRadius.circular(17),
-          boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 8)],
+          borderRadius: BorderRadius.circular(compact ? 12 : 17),
+          boxShadow: [BoxShadow(color: Colors.black54, blurRadius: compact ? 5 : 8)],
         ),
         child: child,
       );
