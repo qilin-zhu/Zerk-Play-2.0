@@ -291,8 +291,19 @@ final class HubControl {
     final services = AppServicesScope.read(ctx);
     final index = indexFrom(q);
     final fnos = services.janus.fnos;
-    if (fnos != null) return _continueFnos(ctx, fnos, q, index);
-    return _continueEmby(ctx, services, q, index);
+    final ok = fnos != null
+        ? await _continueFnos(ctx, fnos, q, index)
+        : await _continueEmby(ctx, services, q, index);
+    if (ok) return true;
+    // 序号越界就是越界，别退化成「搜索『第一个』」。
+    if (index != null) return false;
+    // 说的剧名不在继续观看里（没看过、或者刚被清掉）：按片名搜一次，
+    // 用户说「继续播放玫瑰战争」的意图就是「放这部剧」，不是听一句「没有」。
+    AppLog.write('[hub] control: continue "$q" 未命中，改为搜索');
+    final fallback = lastEvent.value;
+    final found = await _searchOrPlay(q);
+    if (!found && lastEvent.value.isEmpty) lastEvent.value = fallback;
+    return found;
   }
 
   Future<bool> _continueEmby(BuildContext ctx, AppServices services, String q, int? index) async {
