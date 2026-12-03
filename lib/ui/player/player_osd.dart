@@ -135,6 +135,7 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
   String _pushedPhase = '';
   bool _pushedVisible = true;
   DanmakuAnime? _pendingAnime;
+  List<DanmakuEpisode> _pendingEpisodes = const [];
   late final _countdown = AnimationController(vsync: this)
     ..addStatusListener((s) => s == AnimationStatus.completed ? _playNext() : null);
   bool _countdownStarted = false;
@@ -425,6 +426,7 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
     _pendingAnime = anime;
     final episodes = await _danmaku.episodes(anime);
     if (!mounted) return;
+    _pendingEpisodes = episodes;
     model.osd?.call('danmaku-results', {
       'stage': 'episode',
       'items': [
@@ -443,7 +445,19 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
     if (id == null) return;
     final title = [_pendingAnime?.title ?? '', label].where((s) => s.isNotEmpty).join(' · ');
     if (title.isNotEmpty) _danmaku.matchedTitle = title;
-    final ok = await _danmaku.loadEpisode(DanmakuEpisode(id: id, title: '', sourceId: sourceId));
+    // Hand the full episode over, not just its id: the number is what lets the
+    // pick follow the series into the next episode.
+    DanmakuEpisode? picked;
+    for (final e in _pendingEpisodes) {
+      if (e.id == id && (e.sourceId.isEmpty || e.sourceId == sourceId)) {
+        picked = e;
+        break;
+      }
+    }
+    final ok = await _danmaku.loadEpisode(
+      picked ?? DanmakuEpisode(id: id, title: '', sourceId: sourceId),
+      anime: _pendingAnime,
+    );
     if (!mounted) return;
     final loaded = context.l10n.danmakuLoaded('${_danmaku.count}');
     // Name what was loaded, not just how many: switching back and forth is the

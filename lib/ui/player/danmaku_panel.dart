@@ -128,6 +128,6 @@ Future<void> _search(
   );
   if (episode == null) return;
 
-  final loaded = await session.loadEpisode(episode);
+  final loaded = await session.loadEpisode(episode, anime: anime);
   toast(loaded ? l10n.danmakuLoaded('${session.count}') : l10n.danmakuEmpty);
 }

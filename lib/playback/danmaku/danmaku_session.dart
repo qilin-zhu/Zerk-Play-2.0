@@ -78,6 +78,25 @@ class DanmakuSession extends ChangeNotifier {
   Timer? _switchTimer;
   int _switchTries = 0;
 
+  /// The series the viewer picked by hand, if any.
+  ///
+  /// Library file names are mangled often enough that the automatic match
+  /// lands on the wrong show, and picking again on every episode is tedious.
+  /// A manual pick therefore pins the series: auto-advance follows *it*,
+  /// episode N+1 for episode N, instead of re-reading the OSD title.
+  ///
+  /// [_lockOffset] is `picked episode number - OSD episode number`, because
+  /// the two numbering schemes need not agree (specials, 0-based sources);
+  /// only the delta is trustworthy.
+  int? _lockAnime;
+  String _lockTitle = '';
+  String _lockSource = '';
+  int _lockOffset = 0;
+  List<DanmakuEpisode>? _lockEpisodes;
+
+  /// Whether the comments follow a hand-picked series rather than the title.
+  bool get following => _lockAnime != null;
+
   bool get enabled => settings.enabled;
 
   bool get configured => settings.usableSources.isNotEmpty;
@@ -163,7 +182,8 @@ class DanmakuSession extends ChangeNotifier {
     _switchTries = 0;
     _pendingQuery = '';
     query = name;
-    _beginMatch(clear: true);
+    final gen = _beginMatch(clear: true, auto: _lockAnime == null);
+    if (_lockAnime != null) unawaited(_applyLock(gen));
   }
 
   void _maybeMatch() {
@@ -171,15 +191,16 @@ class DanmakuSession extends ChangeNotifier {
     final name = _query();
     if (name.isEmpty) return;
     query = name;
-    _beginMatch(clear: false);
+    final gen = _beginMatch(clear: false, auto: _lockAnime == null);
+    if (_lockAnime != null) unawaited(_applyLock(gen));
   }
 
   /// Starts a match and stamps it with a generation number.
   ///
   /// `clear` wipes the previous episode's comments first: keeping them on
   /// screen while the next match is in flight looks exactly like the bug this
-  /// is fixing.
-  void _beginMatch({required bool clear}) {
+  /// is fixing. `auto` is false when a manual lock is going to answer instead.
+  int _beginMatch({required bool clear, bool auto = true}) {
     _started = true;
     _switchTries = 0;
     final gen = ++_gen;
@@ -193,7 +214,98 @@ class DanmakuSession extends ChangeNotifier {
     error = null;
     _notify();
     if (clear) onData?.call();
-    unawaited(_match(query, gen));
+    if (auto) unawaited(_match(query, gen));
+    return gen;
+  }
+
+  /// Episode number as the OSD shows it, or null for a film or an unknown
+  /// format. Emby/Jellyfin render `S1 · E5`; some servers only show `第 5 集`.
+  int? _osdEpisode() {
+    final subtitle = _model.subtitle;
+    final code = RegExp(r'S\s*\d{1,3}\W*E\s*(\d{1,4})', caseSensitive: false).firstMatch(subtitle);
+    if (code != null) return int.tryParse(code.group(1)!);
+    final bare = RegExp(r'(?:^|[^A-Za-z])E\s*(\d{1,4})', caseSensitive: false).firstMatch(subtitle);
+    if (bare != null) return int.tryParse(bare.group(1)!);
+    final chinese = RegExp(r'第\s*(\d{1,4})\s*集').firstMatch(subtitle);
+    if (chinese != null) return int.tryParse(chinese.group(1)!);
+    return null;
+  }
+
+  void _clearLock() {
+    _lockAnime = null;
+    _lockTitle = '';
+    _lockSource = '';
+    _lockOffset = 0;
+    _lockEpisodes = null;
+  }
+
+  /// Pins the series when both episode numbers are known. Without them the
+  /// pick stays a one-off and the next switch goes back to the automatic
+  /// match — guessing the delta would be worse than not following at all.
+  void _remember(DanmakuAnime? anime, DanmakuEpisode episode, DanmakuSource source) {
+    final osd = _osdEpisode();
+    final no = episode.number;
+    if (anime == null || no == null || osd == null) {
+      _clearLock();
+      return;
+    }
+    if (_lockAnime != anime.id || _lockSource != source.id) _lockEpisodes = null;
+    _lockAnime = anime.id;
+    _lockTitle = anime.title;
+    _lockSource = source.id;
+    _lockOffset = no - osd;
+  }
+
+  /// Carries the hand-picked series over to the episode the OSD is now on.
+  ///
+  /// Every miss falls back to the automatic match: a lock left over from a
+  /// different season must not leave the screen empty.
+  Future<void> _applyLock(int gen) async {
+    final animeId = _lockAnime;
+    if (animeId == null) return;
+    final osd = _osdEpisode();
+    final source = _sourceById(_lockSource) ?? _firstSource;
+    if (osd == null || source == null) {
+      _clearLock();
+      unawaited(_match(query, gen));
+      return;
+    }
+    final no = osd + _lockOffset;
+    try {
+      final list = _lockEpisodes ??
+          await episodes(DanmakuAnime(id: animeId, title: _lockTitle, sourceId: _lockSource));
+      if (_disposed || gen != _gen) return;
+      _lockEpisodes = list;
+      DanmakuEpisode? want;
+      for (final e in list) {
+        if (e.number == no) {
+          want = e;
+          break;
+        }
+      }
+      if (want == null) {
+        AppLog.write('[danmaku] 跟片失败：$_lockTitle 没有第 $no 集，改回自动匹配');
+        _clearLock();
+        unawaited(_match(query, gen));
+        return;
+      }
+      final got = await _comments(source, want.id);
+      if (_disposed || gen != _gen) return;
+      comments = got;
+      store.replaceAll(got);
+      matchedTitle = want.title.isNotEmpty ? want.title : _lockTitle;
+      matchedSource = source;
+      status = got.isEmpty ? DanmakuStatus.empty : DanmakuStatus.ready;
+      _notify();
+      onData?.call();
+      onResult?.call(status, store.count);
+      AppLog.write('[danmaku] 跟片：$_lockTitle 第 $no 集，${got.length} 条');
+    } catch (e) {
+      if (_disposed || gen != _gen) return;
+      error = '$e';
+      status = DanmakuStatus.failed;
+      _notify();
+    }
   }
 
   /// Prefer `Series S01E02` — the server matches on normalised names, and the
@@ -229,6 +341,21 @@ class DanmakuSession extends ChangeNotifier {
   /// (including the out-of-order replies) can be tested without a server.
   @visibleForTesting
   Future<({String? title, List<DanmakuComment> list})?> Function(DanmakuSource source, String name)? fetchStub;
+
+  /// Test seam for the hand-picked paths, which skip the title match and go
+  /// straight to an episode id.
+  @visibleForTesting
+  Future<List<DanmakuComment>> Function(DanmakuSource source, int episodeId)? commentsStub;
+
+  /// Test seam for the series episode list used by the manual lock.
+  @visibleForTesting
+  Future<List<DanmakuEpisode>> Function(DanmakuAnime anime)? episodesStub;
+
+  Future<List<DanmakuComment>> _comments(DanmakuSource source, int episodeId) async {
+    final stub = commentsStub;
+    if (stub != null) return stub(source, episodeId);
+    return DanmakuApi.of(source).comments(episodeId);
+  }
 
   /// Asks one source for the comments of [name]. Null means "nothing usable
   /// here, try the next source".
@@ -304,6 +431,7 @@ class DanmakuSession extends ChangeNotifier {
       _gen++;
       _switchTimer?.cancel();
       _switchTimer = null;
+      _pendingQuery = '';
       store.clear();
       comments = const [];
       status = DanmakuStatus.off;
@@ -323,6 +451,9 @@ class DanmakuSession extends ChangeNotifier {
   }
 
   /// Re-runs the automatic match, after the user fixed the address for example.
+  ///
+  /// This is also the way out of a manual lock: 「重新匹配」 means "forget what
+  /// I picked and read the title again".
   Future<void> rematch() async {
     settings = await DanmakuSettings.load();
     _gen++;
@@ -330,6 +461,7 @@ class DanmakuSession extends ChangeNotifier {
     _switchTimer = null;
     _switchTries = 0;
     _started = false;
+    _clearLock();
     store.clear();
     matchedTitle = null;
     matchedSource = null;
@@ -359,6 +491,8 @@ class DanmakuSession extends ChangeNotifier {
   }
 
   Future<List<DanmakuEpisode>> episodes(DanmakuAnime anime) async {
+    final stub = episodesStub;
+    if (stub != null) return stub(anime);
     final source = _sourceById(anime.sourceId) ?? _firstSource;
     if (source == null) return const [];
     final api = DanmakuApi.of(source);
@@ -372,19 +506,26 @@ class DanmakuSession extends ChangeNotifier {
   }
 
   /// Manual pick from the search panel.
-  Future<bool> loadEpisode(DanmakuEpisode episode) async {
+  ///
+  /// Pass [anime] when the pick came from a series list: the series is then
+  /// pinned, and auto-advance keeps following it instead of re-reading the
+  /// OSD title (see [_lockAnime]).
+  Future<bool> loadEpisode(DanmakuEpisode episode, {DanmakuAnime? anime}) async {
     final source = _sourceById(episode.sourceId) ?? _firstSource;
     if (source == null) return false;
     // A manual pick also invalidates whatever the auto-matcher still has in
     // flight, so a late automatic reply cannot replace it.
     final gen = ++_gen;
+    _switchTimer?.cancel();
+    _switchTimer = null;
+    _pendingQuery = '';
+    _remember(anime, episode, source);
     status = DanmakuStatus.matching;
     if (episode.title.isNotEmpty) matchedTitle = episode.title;
     matchedSource = source;
     _notify();
-    final api = DanmakuApi.of(source);
     try {
-      final list = await api.comments(episode.id);
+      final list = await _comments(source, episode.id);
       if (_disposed || gen != _gen) return false;
       comments = list;
       store.replaceAll(list);
