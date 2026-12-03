@@ -203,33 +203,21 @@ final class HubControl {
 
   /// 控制台遥控器页的方向 / 确定 / 返回 / 主页。
   ///
-  /// 整个界面都是焦点驱动的，所以模拟「焦点往哪走」比任何坐标点击都可靠：
-  /// 上下左右交给 `focusInDirection`，确定就是对当前焦点的 ActivateIntent，
-  /// 返回就是 BackIntent（和遥控器返回键同一条路径）。
+  /// 前三个都合成成真按键（见 `RemoteNav.tap`），和手指按键盘走同一条路。
   bool _nav(String arg) {
-    final focus = FocusManager.instance.primaryFocus;
     switch (arg) {
       case 'up':
+        return RemoteNav.tap(RemoteKey.up);
       case 'down':
+        return RemoteNav.tap(RemoteKey.down);
       case 'left':
+        return RemoteNav.tap(RemoteKey.left);
       case 'right':
-        const dirs = {
-          'up': TraversalDirection.up,
-          'down': TraversalDirection.down,
-          'left': TraversalDirection.left,
-          'right': TraversalDirection.right,
-        };
-        focus?.focusInDirection(dirs[arg]!);
-        return true;
+        return RemoteNav.tap(RemoteKey.right);
       case 'ok':
-        final ctx = focus?.context;
-        if (ctx == null || !ctx.mounted) return false;
-        Actions.maybeInvoke(ctx, const ActivateIntent());
-        return true;
+        return RemoteNav.tap(RemoteKey.ok);
       case 'back':
-        final ctx = focus?.context;
-        if (ctx == null || !ctx.mounted) return false;
-        return Actions.maybeInvoke(ctx, const BackIntent()) == true;
+        return RemoteNav.tap(RemoteKey.back);
       case 'home':
         RemoteNav.home();
         return true;

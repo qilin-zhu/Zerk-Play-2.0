@@ -1,7 +1,7 @@
 name: zerk_play
 description: Emby / Jellyfin client with *seerr requests.
 publish_to: 'none'
-version: 2.10.42+93
+version: 2.10.43+94
 
 environment:
   sdk: ^3.12.0
