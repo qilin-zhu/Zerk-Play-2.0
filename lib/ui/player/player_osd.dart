@@ -341,7 +341,13 @@ class _PlayerOsdState extends State<PlayerOsd> with SingleTickerProviderStateMix
   String _danmakuInfo() {
     final l10n = context.l10n;
     if (_danmaku.count == 0) {
-      return _danmaku.status == DanmakuStatus.failed ? l10n.danmakuFailed : l10n.danmakuEmpty;
+      // Auto-advance clears the previous episode and re-matches: saying
+      // "no comments here" during that window reads like a failure.
+      return switch (_danmaku.status) {
+        DanmakuStatus.failed => l10n.danmakuFailed,
+        DanmakuStatus.matching => l10n.danmakuSearching,
+        _ => l10n.danmakuEmpty,
+      };
     }
     final title = _danmaku.matchedTitle;
     return [

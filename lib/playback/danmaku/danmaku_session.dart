@@ -67,6 +67,17 @@ class DanmakuSession extends ChangeNotifier {
   bool _started = false;
   bool _disposed = false;
 
+  /// Generation of the match in flight. Switching episodes, turning the
+  /// feature off and a manual re-match all bump it, so a slow reply for the
+  /// previous episode is dropped instead of being painted over the new one.
+  int _gen = 0;
+
+  /// Auto-advance sends `state` more than once while the next episode loads,
+  /// and the subtitle can arrive a beat after the title. Waiting a little
+  /// avoids querying the server with a bare show name.
+  Timer? _switchTimer;
+  int _switchTries = 0;
+
   bool get enabled => settings.enabled;
 
   bool get configured => settings.usableSources.isNotEmpty;
@@ -90,6 +101,8 @@ class DanmakuSession extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _gen++;
+    _switchTimer?.cancel();
     _model.removeListener(_onTitleChanged);
     super.dispose();
   }
@@ -101,15 +114,86 @@ class DanmakuSession extends ChangeNotifier {
     if (settings.enabled) _maybeMatch();
   }
 
-  void _onTitleChanged() => _maybeMatch();
+  /// The player keeps one session across episodes: auto-advance only rewrites
+  /// the OSD title/subtitle. Matching once and walking away is why the
+  /// comments stayed on the finished episode — the query has to be compared,
+  /// not just the "already started" flag.
+  ///
+  /// The player pushes `state` several times a second, so the debounce is
+  /// keyed on the pending query: re-arming the timer on every notification
+  /// would push it out forever and the switch would never fire.
+  void _onTitleChanged() {
+    if (_disposed || !settings.enabled || !configured) return;
+    final name = _query();
+    if (name.isEmpty || name == query) {
+      _switchTimer?.cancel();
+      _switchTimer = null;
+      _pendingQuery = '';
+      return;
+    }
+    if (_switchTimer != null && name == _pendingQuery) return;
+    _pendingQuery = name;
+    _switchTimer?.cancel();
+    _switchTimer = Timer(const Duration(milliseconds: 350), _onSwitchDue);
+  }
+
+  String _pendingQuery = '';
+
+  /// Fallback for the `第 5 集` form, where a bare show name is never the
+  /// right query once we are on a numbered episode.
+  static final RegExp _coded = RegExp(r'S\d{2}E\d{2}$');
+
+  void _onSwitchDue() {
+    _switchTimer = null;
+    if (_disposed || !settings.enabled || !configured) return;
+    final name = _query();
+    if (name.isEmpty || name == query) {
+      _pendingQuery = '';
+      return;
+    }
+    // Previous episode had a code, this one only has the show name: the
+    // subtitle is probably still on its way. Waiting beats matching `玫瑰战争`
+    // to a film that happens to share the title.
+    if (_coded.hasMatch(query) && !_coded.hasMatch(name) && _switchTries < 3) {
+      _switchTries++;
+      _pendingQuery = name;
+      _switchTimer = Timer(const Duration(milliseconds: 350), _onSwitchDue);
+      return;
+    }
+    _switchTries = 0;
+    _pendingQuery = '';
+    query = name;
+    _beginMatch(clear: true);
+  }
 
   void _maybeMatch() {
     if (_started || _disposed || !settings.enabled || !configured) return;
     final name = _query();
     if (name.isEmpty) return;
-    _started = true;
     query = name;
-    unawaited(_match(name));
+    _beginMatch(clear: false);
+  }
+
+  /// Starts a match and stamps it with a generation number.
+  ///
+  /// `clear` wipes the previous episode's comments first: keeping them on
+  /// screen while the next match is in flight looks exactly like the bug this
+  /// is fixing.
+  void _beginMatch({required bool clear}) {
+    _started = true;
+    _switchTries = 0;
+    final gen = ++_gen;
+    if (clear) {
+      store.clear();
+      comments = const [];
+      matchedTitle = null;
+      matchedSource = null;
+    }
+    status = DanmakuStatus.matching;
+    error = null;
+    _notify();
+    if (clear) onData?.call();
+    unawaited(_match(query, gen));
   }
 
   /// Prefer `Series S01E02` — the server matches on normalised names, and the
@@ -141,46 +225,61 @@ class DanmakuSession extends ChangeNotifier {
     return title;
   }
 
+  /// Test seam: replaces the HTTP round trip with a stub so the switch logic
+  /// (including the out-of-order replies) can be tested without a server.
+  @visibleForTesting
+  Future<({String? title, List<DanmakuComment> list})?> Function(DanmakuSource source, String name)? fetchStub;
+
+  /// Asks one source for the comments of [name]. Null means "nothing usable
+  /// here, try the next source".
+  Future<({String? title, List<DanmakuComment> list})?> _fetch(DanmakuSource source, String name) async {
+    final stub = fetchStub;
+    if (stub != null) return stub(source, name);
+    final api = DanmakuApi.of(source);
+    final result = await api.match(name);
+    final id = result.episodeId;
+    if (id == null) {
+      AppLog.write('[danmaku] $name @ ${source.host}: no match');
+      return null;
+    }
+    final list = await api.comments(id);
+    if (list.isEmpty) {
+      AppLog.write('[danmaku] $name @ ${source.host}: episode $id has no comments');
+      return null;
+    }
+    AppLog.write('[danmaku] $name @ ${source.host}: episode $id, ${list.length} comments');
+    return (title: result.title, list: list);
+  }
+
   /// Walks the source list in the user's priority order: the first one that has
   /// comments for this episode wins, later ones are never asked.
-  Future<void> _match(String name) async {
-    status = DanmakuStatus.matching;
-    error = null;
-    _notify();
-
+  ///
+  /// Every await is followed by a generation check: while this request is in
+  /// flight the viewer may already be on the next episode, and its reply must
+  /// not overwrite the newer one.
+  Future<void> _match(String name, int gen) async {
     for (final source in settings.usableSources) {
-      if (_disposed) return;
-      final api = DanmakuApi.of(source);
+      if (_disposed || gen != _gen) return;
       try {
-        final result = await api.match(name);
-        final id = result.episodeId;
-        if (id == null) {
-          AppLog.write('[danmaku] $name @ ${source.host}: no match');
-          continue;
-        }
-        final list = await api.comments(id);
-        if (list.isEmpty) {
-          AppLog.write('[danmaku] $name @ ${source.host}: episode $id has no comments');
-          continue;
-        }
-        if (_disposed) return;
-        AppLog.write('[danmaku] $name @ ${source.host}: episode $id, ${list.length} comments');
+        final hit = await _fetch(source, name);
+        if (_disposed || gen != _gen) return;
+        if (hit == null) continue;
         matchedSource = source;
-        matchedTitle = result.title ?? name;
-        comments = list;
-        store.replaceAll(list);
+        matchedTitle = hit.title ?? name;
+        comments = hit.list;
+        store.replaceAll(hit.list);
         status = DanmakuStatus.ready;
         _notify();
         onData?.call();
         onResult?.call(status, store.count);
         return;
       } catch (e) {
+        if (_disposed || gen != _gen) return;
         error = '$e';
-      } finally {
       }
     }
 
-    if (_disposed) return;
+    if (_disposed || gen != _gen) return;
     store.clear();
     comments = const [];
     status = DanmakuStatus.empty;
@@ -202,6 +301,9 @@ class DanmakuSession extends ChangeNotifier {
     settings = settings.copyWith(enabled: value);
     await settings.save();
     if (!value) {
+      _gen++;
+      _switchTimer?.cancel();
+      _switchTimer = null;
       store.clear();
       comments = const [];
       status = DanmakuStatus.off;
@@ -223,6 +325,10 @@ class DanmakuSession extends ChangeNotifier {
   /// Re-runs the automatic match, after the user fixed the address for example.
   Future<void> rematch() async {
     settings = await DanmakuSettings.load();
+    _gen++;
+    _switchTimer?.cancel();
+    _switchTimer = null;
+    _switchTries = 0;
     _started = false;
     store.clear();
     matchedTitle = null;
@@ -269,6 +375,9 @@ class DanmakuSession extends ChangeNotifier {
   Future<bool> loadEpisode(DanmakuEpisode episode) async {
     final source = _sourceById(episode.sourceId) ?? _firstSource;
     if (source == null) return false;
+    // A manual pick also invalidates whatever the auto-matcher still has in
+    // flight, so a late automatic reply cannot replace it.
+    final gen = ++_gen;
     status = DanmakuStatus.matching;
     if (episode.title.isNotEmpty) matchedTitle = episode.title;
     matchedSource = source;
@@ -276,7 +385,7 @@ class DanmakuSession extends ChangeNotifier {
     final api = DanmakuApi.of(source);
     try {
       final list = await api.comments(episode.id);
-      if (_disposed) return false;
+      if (_disposed || gen != _gen) return false;
       comments = list;
       store.replaceAll(list);
       status = store.isEmpty ? DanmakuStatus.empty : DanmakuStatus.ready;
@@ -284,12 +393,11 @@ class DanmakuSession extends ChangeNotifier {
       onData?.call();
       return store.isNotEmpty;
     } catch (e) {
-      if (_disposed) return false;
+      if (_disposed || gen != _gen) return false;
       status = DanmakuStatus.failed;
       error = '$e';
       _notify();
       return false;
-    } finally {
     }
   }
 
