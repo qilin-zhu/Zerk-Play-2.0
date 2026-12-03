@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../app/app_services.dart';
+import '../../app/remote_nav.dart';
 import '../../app/saved_servers.dart';
 import '../../core/emby/server_kind.dart';
 import '../../core/log/app_log.dart';
@@ -125,9 +126,19 @@ class _ShellState extends State<Shell> {
   void initState() {
     super.initState();
     AppLog.write('[shell] build server-menu-v2 (dropdown below the mark, glass panel, brand icons)');
+    RemoteNav.homeTicks.addListener(_remoteHome);
     if (kReleaseMode && Updater.supported) {
       Future.delayed(const Duration(seconds: 5), () => mounted ? checkForUpdate(context) : null);
     }
+  }
+
+  /// 手机遥控器的「主页」：退掉详情/播放这类压在上面的页面，回到首页 tab。
+  void _remoteHome() {
+    if (!mounted) return;
+    AppLog.write('[hub] remote: home');
+    if (_menuOpen) _closeMenu();
+    Navigator.maybeOf(context)?.popUntil((r) => r.isFirst);
+    _select(ShellTab.home);
   }
 
   @override
@@ -227,6 +238,7 @@ class _ShellState extends State<Shell> {
 
   @override
   void dispose() {
+    RemoteNav.homeTicks.removeListener(_remoteHome);
     unawaited(_roomSub?.cancel());
     playbackActiveNotifier.removeListener(_onPlayback);
     _services.libraryChanged.removeListener(_scheduleTvHome);

@@ -16,6 +16,7 @@ import '../ui/pages/voice_search_page.dart';
 import 'app_services.dart';
 import 'continue_match.dart';
 import 'hub_link.dart';
+import 'remote_nav.dart';
 import 'voice_intent.dart';
 import 'voice_search.dart';
 
@@ -32,6 +33,10 @@ final class HubControl {
   static final HubControl instance = HubControl._();
 
   static const _pollWait = 25;
+
+  /// 控制台里那行灰字要显示「windows 2.10.42」——版本号随每次轮询 / 上报
+  /// 带上去，升级客户端后不用重新输同步码，Hub 那边就会自己更新。
+  static String get _version => AppLog.appVersion.split('+').first;
 
   bool _running = false;
   Timer? _reportTimer;
@@ -75,7 +80,7 @@ final class HubControl {
 
   Future<void> _loop() async {
     while (_running) {
-      final uri = _endpoint('/api/app/control/poll', {'wait': '$_pollWait'});
+      final uri = _endpoint('/api/app/control/poll', {'wait': '$_pollWait', 'version': _version});
       final token = HubLink.controlToken;
       if (uri == null || token == null) {
         await Future<void>.delayed(const Duration(seconds: 10));
@@ -154,6 +159,8 @@ final class HubControl {
           ok = await _searchOrPlay(arg);
         case 'continue':
           ok = await _continueWatching(arg);
+        case 'nav':
+          ok = _nav(arg);
         default:
           note = '不认识的指令 $action';
       }
@@ -194,8 +201,43 @@ final class HubControl {
     return lastEvent.value;
   }
 
-  bool _volume(String arg) {
-    final s = PlaybackBus.current.value;
+  /// 控制台遥控器页的方向 / 确定 / 返回 / 主页。
+  ///
+  /// 整个界面都是焦点驱动的，所以模拟「焦点往哪走」比任何坐标点击都可靠：
+  /// 上下左右交给 `focusInDirection`，确定就是对当前焦点的 ActivateIntent，
+  /// 返回就是 BackIntent（和遥控器返回键同一条路径）。
+  bool _nav(String arg) {
+    final focus = FocusManager.instance.primaryFocus;
+    switch (arg) {
+      case 'up':
+      case 'down':
+      case 'left':
+      case 'right':
+        const dirs = {
+          'up': TraversalDirection.up,
+          'down': TraversalDirection.down,
+          'left': TraversalDirection.left,
+          'right': TraversalDirection.right,
+        };
+        focus?.focusInDirection(dirs[arg]!);
+        return true;
+      case 'ok':
+        final ctx = focus?.context;
+        if (ctx == null || !ctx.mounted) return false;
+        Actions.maybeInvoke(ctx, const ActivateIntent());
+        return true;
+      case 'back':
+        final ctx = focus?.context;
+        if (ctx == null || !ctx.mounted) return false;
+        return Actions.maybeInvoke(ctx, const BackIntent()) == true;
+      case 'home':
+        RemoteNav.home();
+        return true;
+    }
+    return false;
+  }
+
+  bool _volume(String arg) {    final s = PlaybackBus.current.value;
     if (s == null) return false;
     final v = arg.startsWith('+') || arg.startsWith('-')
         ? s.volume + (int.tryParse(arg) ?? 0)
@@ -424,6 +466,7 @@ final class HubControl {
     final snap = PlaybackBus.current.value;
     final body = <String, Object?>{
       'token': token,
+      'version': _version,
       if (snap != null) ...snap.toJson() else 'playing': false,
     };
     try {
