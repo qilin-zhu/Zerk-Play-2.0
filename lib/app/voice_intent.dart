@@ -111,7 +111,28 @@ VoiceIntent? parseVoiceIntent(String raw) {
     return const VoiceIntent('stop');
   }
   if (has(const ['暂停'])) return const VoiceIntent('pause');
-  if (has(const ['继续播放', '继续', '接着放', '恢复播放', '恢复'])) {
+
+  // 「继续播放 玫瑰战争」「接着放第三个」：带内容时是从**继续观看**列表里挑一条，
+  // 光说「继续播放」才是恢复当前这一条。这两种语义在中文里是同一句话，只能
+  // 靠「后面有没有内容」区分，所以必须排在下面的 resume 之前。
+  for (final lead in const ['继续播放', '接着播放', '继续看', '接着看', '接着放', '恢复播放']) {
+    if (!text.startsWith(lead)) continue;
+    final rest = text.substring(lead.length);
+    if (rest.isEmpty) break;
+    // 只有整句就是序号时才当编号：「继续播放第三季」里的「第三季」是片名。
+    final ordinalOnly = RegExp(r'^第\s*([0-9零〇一二两三四五六七八九十]+)\s*(?:个|集|条|部|号|项)?$').firstMatch(rest);
+    if (ordinalOnly != null) {
+      final index = numberFrom(ordinalOnly.group(1) ?? '');
+      if (index != null) return VoiceIntent('continue', '#$index');
+    }
+    final plain = RegExp(r'^#?(\d{1,3})$').firstMatch(rest);
+    if (plain != null) return VoiceIntent('continue', '#${plain.group(1)}');
+    final name = rest.replaceFirst(RegExp(r'^(播放|放一下|放|看|打开|选择|选)'), '');
+    if (name.isNotEmpty) return VoiceIntent('continue', name);
+    break;
+  }
+
+  if (has(const ['继续播放', '继续', '接着放', '接着看', '继续看', '恢复播放', '恢复'])) {
     return const VoiceIntent('resume');
   }
   if (has(const ['下一集', '下一个', '下一首', '下一个视频'])) {

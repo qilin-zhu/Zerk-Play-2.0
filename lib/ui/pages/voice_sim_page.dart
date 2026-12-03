@@ -45,6 +45,8 @@ class _VoiceSimPageState extends State<VoiceSimPage> {
   static const _examples = [
     '搜索 宝可梦',
     '播放第三个',
+    '继续播放 玫瑰战争',
+    '继续播放第二个',
     '下一集',
     '快进30秒',
     '音量20',

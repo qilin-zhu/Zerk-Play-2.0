@@ -59,6 +59,25 @@ void main() {
       expect(parseVoiceIntent('播放宝可梦第三季')?.arg, '宝可梦第三季');
     });
 
+    test('继续播放：带内容是从继续观看列表里挑，不带才恢复当前播放', () {
+      expect(parseVoiceIntent('继续播放')?.action, 'resume');
+      expect(parseVoiceIntent('继续')?.action, 'resume');
+      expect(parseVoiceIntent('接着放')?.action, 'resume');
+
+      expect(parseVoiceIntent('继续播放 玫瑰战争')?.action, 'continue');
+      expect(parseVoiceIntent('继续播放 玫瑰战争')?.arg, '玫瑰战争');
+      expect(parseVoiceIntent('接着看甄嬛传')?.action, 'continue');
+      expect(parseVoiceIntent('接着看甄嬛传')?.arg, '甄嬛传');
+
+      expect(parseVoiceIntent('继续播放第三个')?.action, 'continue');
+      expect(parseVoiceIntent('继续播放第三个')?.arg, '#3');
+      expect(parseVoiceIntent('继续播放 第 5 集')?.arg, '#5');
+      expect(parseVoiceIntent('继续播放2')?.arg, '#2');
+
+      // 「第三季」是片名，不是第 3 个。
+      expect(parseVoiceIntent('继续播放玫瑰战争第三季')?.arg, '玫瑰战争第三季');
+    });
+
     test('搜索与片名', () {
       expect(parseVoiceIntent('搜索 宝可梦')?.action, 'search');
       expect(parseVoiceIntent('搜索 宝可梦')?.arg, '宝可梦');

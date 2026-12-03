@@ -5,12 +5,16 @@ import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 
 import '../core/emby/models/emby_item.dart';
+import '../core/fnos/fnos_client.dart';
+import '../core/fnos/fnos_item.dart';
 import '../core/log/app_log.dart';
+import '../playback/fnos_playback.dart';
 import '../playback/playback_bus.dart';
 import '../ui/core/navigation.dart';
 import '../ui/core/playback_launcher.dart';
 import '../ui/pages/voice_search_page.dart';
 import 'app_services.dart';
+import 'continue_match.dart';
 import 'hub_link.dart';
 import 'voice_intent.dart';
 import 'voice_search.dart';
@@ -124,7 +128,9 @@ final class HubControl {
         case 'pause':
           ok = PlaybackBus.pause();
         case 'resume':
-          ok = PlaybackBus.resume();
+          // hub 可能把「继续播放 玫瑰战争」整句原样塞进 arg：带内容就按
+          // 继续观看列表去挑，空 arg 才是恢复当前这一条。
+          ok = arg.trim().isEmpty ? PlaybackBus.resume() : await _continueWatching(arg);
         case 'toggle':
           ok = PlaybackBus.toggle();
         case 'stop':
@@ -146,6 +152,8 @@ final class HubControl {
         case 'search':
         case 'play':
           ok = await _searchOrPlay(arg);
+        case 'continue':
+          ok = await _continueWatching(arg);
         default:
           note = '不认识的指令 $action';
       }
@@ -155,7 +163,10 @@ final class HubControl {
     }
     // 搜索 / 播放会在执行过程中写下更具体的说明（「找到 12 条」「没搜到 x」），
     // 别再被这里的通用文案盖掉。
-    final detailed = action == 'search' || action == 'play';
+    final detailed = action == 'search' ||
+        action == 'play' ||
+        action == 'continue' ||
+        (action == 'resume' && arg.trim().isNotEmpty);
     final text = note ??
         (ok
             ? (detailed && lastEvent.value.isNotEmpty
@@ -261,6 +272,138 @@ final class HubControl {
       await Future<void>.delayed(const Duration(milliseconds: 250));
     }
     return PlaybackBus.active;
+  }
+
+  /// 「继续播放 玫瑰战争」/「继续播放 第三个」：从**继续观看**那一行里挑一条。
+  ///
+  /// 顺序就用列表本身的顺序 —— 它就是首页那一行从左到右的顺序，编号才是用户
+  /// 眼睛看到的编号。飞牛会话走 `play/list`，Emby/Jellyfin 走 Resume + NextUp，
+  /// 两条线的列表顺序都与各自首页一致。
+  Future<bool> _continueWatching(String raw) async {
+    final q = raw.trim();
+    // 没有内容就是「恢复当前播放」，和按键行为一致。
+    if (q.isEmpty) return PlaybackBus.resume();
+    final ctx = DoubleBack.navigator?.currentContext;
+    if (ctx == null || !ctx.mounted) {
+      lastEvent.value = '界面还没准备好，稍后再试';
+      return false;
+    }
+    final services = AppServicesScope.read(ctx);
+    final index = indexFrom(q);
+    final fnos = services.janus.fnos;
+    if (fnos != null) return _continueFnos(ctx, fnos, q, index);
+    return _continueEmby(ctx, services, q, index);
+  }
+
+  Future<bool> _continueEmby(BuildContext ctx, AppServices services, String q, int? index) async {
+    final List<EmbyItem> list;
+    try {
+      list = await services.catalog.continueWatching();
+    } catch (e) {
+      lastEvent.value = '读不到继续观看列表：${_short(e)}';
+      AppLog.write('[hub] control: continue list failed: $e');
+      return false;
+    }
+    if (list.isEmpty) {
+      lastEvent.value = '继续观看是空的';
+      return false;
+    }
+    int rank;
+    if (index != null) {
+      if (index < 1 || index > list.length) {
+        lastEvent.value = '继续观看只有 ${list.length} 个，没有第 $index 个';
+        return false;
+      }
+      rank = index;
+    } else {
+      final hit = _matchContinue(
+        [
+          for (final i in list)
+            [if (i.seriesName?.isNotEmpty ?? false) i.seriesName!, i.name],
+        ],
+        q,
+      );
+      if (hit == null) {
+        lastEvent.value = '继续观看里没有「$q」';
+        return false;
+      }
+      rank = hit;
+    }
+    final item = list[rank - 1];
+    if (!ctx.mounted) {
+      lastEvent.value = '界面已切换，放弃这次播放';
+      return false;
+    }
+    final label = item.isEpisode && (item.seriesName?.isNotEmpty ?? false)
+        ? '${item.seriesName} · ${item.name}'
+        : item.name;
+    // 说的就是正在放的那条：续播，别停掉重来。
+    final now = PlaybackBus.current.value;
+    if (now != null && now.id == item.id) {
+      lastEvent.value = '已经在放继续观看第 $rank 个（$label），接着放';
+      return PlaybackBus.resume();
+    }
+    final ok = await _play(ctx, item);
+    if (ok) lastEvent.value = '继续观看第 $rank 个：$label';
+    return ok;
+  }
+
+  Future<bool> _continueFnos(BuildContext ctx, FnosClient client, String q, int? index) async {
+    final List<FnOsItem> list;
+    try {
+      final raw = await client.playList();
+      list = [
+        for (final e in (raw is List ? raw : const []))
+          if (e is Map) FnOsItem.from(e),
+      ].where((i) => i.isResumable).toList();
+    } catch (e) {
+      lastEvent.value = '读不到继续观看列表：${_short(e)}';
+      AppLog.write('[hub] control: fnos play/list failed: $e');
+      return false;
+    }
+    if (list.isEmpty) {
+      lastEvent.value = '继续观看是空的';
+      return false;
+    }
+    int rank;
+    if (index != null) {
+      if (index < 1 || index > list.length) {
+        lastEvent.value = '继续观看只有 ${list.length} 个，没有第 $index 个';
+        return false;
+      }
+      rank = index;
+    } else {
+      final hit = _matchContinue(
+        [
+          for (final i in list)
+            [if (i.tvTitle.isNotEmpty) i.tvTitle, i.title],
+        ],
+        q,
+      );
+      if (hit == null) {
+        lastEvent.value = '继续观看里没有「$q」';
+        return false;
+      }
+      rank = hit;
+    }
+    final item = list[rank - 1];
+    if (!ctx.mounted) {
+      lastEvent.value = '界面已切换，放弃这次播放';
+      return false;
+    }
+    lastEvent.value = '继续观看第 $rank 个：${item.displayTitle}';
+    unawaited(playFnOs(ctx, item).catchError((Object e) {
+      AppLog.write('[hub] control: fnos continue "${item.displayTitle}" failed: $e');
+    }));
+    return true;
+  }
+
+  /// 片名比对：返回 1-based 的名次，规则见 [matchContinue]。
+  int? _matchContinue(List<List<String>> names, String q) => matchContinue(names, q);
+
+  static String _short(Object e) {
+    final s = '$e';
+    return s.length > 90 ? '${s.substring(0, 90)}…' : s;
   }
 
   Future<void> _report() async {
