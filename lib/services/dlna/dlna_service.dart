@@ -9,9 +9,11 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io' show Platform;
 
 import 'package:flutter/widgets.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
@@ -23,12 +25,16 @@ import '../../playback/dlna/cast_player.dart';
 import '../../playback/playback_bus.dart';
 import '../../ui/core/navigation.dart';
 import '../../ui/core/playback_launcher.dart';
+import 'bili_login.dart';
 import 'renderer.dart';
 
 final class DlnaService {
   DlnaService();
 
   static const _uuidKey = 'dlna.uuid';
+  static const _biliTokenKey = 'dlna.biliToken';
+  static const _biliNameKey = 'dlna.biliName';
+  static const _biliMidKey = 'dlna.biliMid';
 
   DlnaCast? _cast;
   DlnaRenderer? _renderer;
@@ -38,6 +44,13 @@ final class DlnaService {
 
   /// 设置页用它显示「设备叫什么、地址在哪、有没有起来」。
   final status = ValueNotifier<DlnaStatus>(const DlnaStatus(running: false));
+
+  /// B站账号状态（1080P 投屏要用 TV 端身份的 token，普通 DLNA 封顶 720P）。
+  final bili = ValueNotifier<BiliLoginUi>(const BiliLoginUi());
+
+  BiliTvLogin? _biliLogin;
+  BiliQrSession? _biliQr;
+  Timer? _biliTimer;
 
   bool get enabled => _renderer != null;
 
@@ -170,7 +183,107 @@ final class DlnaService {
     status.value = const DlnaStatus(running: false);
   }
 
-  Future<void> dispose() => _shutdown();
+  Future<void> dispose() async {
+    _stopBiliPolling();
+    _biliLogin?.close();
+    await _shutdown();
+  }
+
+  // ---- B站账号（1080P 投屏） ----
+
+  /// 装上以后先看有没有存过 token，有就直接显示「已登录」。
+  Future<void> loadBiliAccount() async {
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString(_biliTokenKey);
+    if (token == null || token.isEmpty) return;
+    final name = prefs.getString(_biliNameKey);
+    bili.value = BiliLoginUi(loggedIn: true, name: name);
+    // 昵称没存下来（上次取失败）就补一次，失败也无所谓。
+    if (name == null || name.isEmpty) unawaited(_fetchBiliName(token));
+  }
+
+  /// 拿一张新的登录二维码并开始轮询。
+  Future<void> startBiliLogin() async {
+    _stopBiliPolling();
+    bili.value = const BiliLoginUi();
+    try {
+      final login = _biliLogin ??= BiliTvLogin(log: _log);
+      final session = await login.start();
+      _biliQr = session;
+      bili.value = BiliLoginUi(qrUrl: session.url);
+      _log('B站登录二维码已生成，等手机扫码');
+      _biliTimer = Timer.periodic(const Duration(seconds: 2), (_) => unawaited(_pollBili()));
+    } on Object catch (e) {
+      _log('B站登录二维码获取失败：$e');
+      bili.value = BiliLoginUi(error: '$e');
+    }
+  }
+
+  Future<void> _pollBili() async {
+    final session = _biliQr;
+    final login = _biliLogin;
+    if (session == null || login == null) return;
+    try {
+      final result = await login.poll(session);
+      switch (result.state) {
+        case BiliLoginState.waiting:
+        case BiliLoginState.scanned:
+          if (bili.value.state != result.state) bili.value = bili.value.copyWith(state: result.state);
+        case BiliLoginState.confirmed:
+          _stopBiliPolling();
+          _biliQr = null;
+          final token = result.accessToken!;
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString(_biliTokenKey, token);
+          if (result.mid != null) await prefs.setInt(_biliMidKey, result.mid!);
+          bili.value = const BiliLoginUi(loggedIn: true, state: BiliLoginState.confirmed);
+          _log('B站账号已登录（mid=${result.mid}），投屏可以按 1080P 要地址了');
+          unawaited(_fetchBiliName(token));
+        case BiliLoginState.expired:
+          _stopBiliPolling();
+          _biliQr = null;
+          bili.value = BiliLoginUi(state: BiliLoginState.expired, error: result.message);
+        case BiliLoginState.failed:
+          _stopBiliPolling();
+          bili.value = bili.value.copyWith(state: BiliLoginState.failed, error: result.message);
+      }
+    } on Object catch (e) {
+      // 单次网络抖动不算失败，下一轮继续。
+      _log('B站登录轮询出错：$e');
+    }
+  }
+
+  /// 用 token 换昵称，只为在设置里显示「已登录：xxx」。
+  Future<void> _fetchBiliName(String token) async {
+    try {
+      final res = await http.get(Uri.parse('https://api.bilibili.com/x/web-interface/nav?access_key=$token'));
+      final json = jsonDecode(res.body);
+      final data = json is Map<String, dynamic> ? json['data'] as Map<String, dynamic>? : null;
+      final name = data?['uname'] as String?;
+      if (name == null || name.isEmpty) return;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_biliNameKey, name);
+      bili.value = bili.value.copyWith(loggedIn: true, name: name);
+    } on Object catch (e) {
+      _log('取 B站昵称失败：$e');
+    }
+  }
+
+  Future<void> signOutBili() async {
+    _stopBiliPolling();
+    _biliQr = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_biliTokenKey);
+    await prefs.remove(_biliNameKey);
+    await prefs.remove(_biliMidKey);
+    bili.value = const BiliLoginUi();
+    _log('B站账号已退出');
+  }
+
+  void _stopBiliPolling() {
+    _biliTimer?.cancel();
+    _biliTimer = null;
+  }
 
   void _log(String message) {
     AppLog.write('[dlna] $message');

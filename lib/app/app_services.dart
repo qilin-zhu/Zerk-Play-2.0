@@ -55,6 +55,7 @@ final class AppServices extends ChangeNotifier {
     });
     HubLink.changed.addListener(_detectHub);
     unawaited(dlna.apply(_settings));
+    unawaited(dlna.loadBiliAccount());
     _rebuildSeerr();
     _rebuildMetadata();
     _warmLiveTv();
