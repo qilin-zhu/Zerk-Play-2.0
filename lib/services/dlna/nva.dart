@@ -25,6 +25,7 @@ import '../bili/bili_api.dart';
 import 'description.dart';
 import 'nva_player.dart';
 import 'nva_frames.dart';
+import 'xml.dart' show xmlEscape;
 
 export 'nva_frames.dart';
 
@@ -54,6 +55,7 @@ final class NvaReceiver {
     required this.cast,
     required this.uuid,
     this.port = nvaPort,
+    this.friendlyName = '我的小电视',
     BiliApi? api,
     this.log = _noop,
   }) : api = api ?? BiliApi(log: log);
@@ -65,6 +67,10 @@ final class NvaReceiver {
   final String uuid;
 
   final int port;
+
+  /// 设备描述里的名字。所有 SSDP 目标共用这一份描述，所以它同时是 DLNA 列表
+  /// 和 B站投屏列表里显示的名字——跟随设置里的设备名，B站的识别不靠它。
+  final String friendlyName;
 
   /// DLNA 接收端的 HTTP 端口。起来以后由 [DlnaService] 填进来，描述里标准三个
   /// 服务要靠它指回真正处理 SOAP 的那一侧。为 0 表示还没起来（描述里就不报）。
@@ -633,7 +639,7 @@ final class NvaReceiver {
         '<specVersion><major>1</major><minor>0</minor></specVersion>'
         '<URLBase>$nvaBase</URLBase>'
         '<device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>'
-        '<friendlyName>我的小电视</friendlyName>'
+        '<friendlyName>${xmlEscape(friendlyName)}</friendlyName>'
         '<manufacturer>Bilibili Inc.</manufacturer>'
         '<manufacturerURL>https://bilibili.com/</manufacturerURL>'
         '<modelName>MobileTV NVA compatibility</modelName>'

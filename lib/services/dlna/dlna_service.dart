@@ -68,7 +68,13 @@ final class DlnaService {
 
       // B站接收端先起：端口被占（已经有一个实例在跑）时就不往 SSDP 里报它，
       // 免得手机在列表里看到一个连不上的「我的小电视」。
-      final nva = NvaReceiver(cast: cast, uuid: stored.replaceFirst('uuid:', ''), log: _log);
+      final nva = NvaReceiver(
+        cast: cast,
+        uuid: stored.replaceFirst('uuid:', ''),
+        // 所有 SSDP 目标共用这一份描述，DLNA 和 B站列表里的名字都跟随设置。
+        friendlyName: resolved,
+        log: _log,
+      );
       final nvaOk = await nva.start();
       _nva = nvaOk ? nva : null;
       if (!nvaOk) unawaited(nva.stop());

@@ -207,4 +207,46 @@ void main() {
     expect(media.isLive, isTrue);
     expect(media.video!.toString(), 'https://live.example.com/stream.flv');
   });
+
+  test('epId=0 / biz_id=0 是「没给」：走普通视频接口，不碰番剧和直播（真机回归）', () async {
+    // 云视听 9.22 投普通视频时 epId=0、biz_id=0、contentType=0。Dart 的
+    // '${0}' 是 '0'，曾把 epId=0 当番剧号走 pgc 接口（-404 啥都木有），
+    // 又把 biz_id=0 当直播间（-400 请求错误），表现就是这条视频播放不了。
+    final paths = <String>[];
+    late Uri sent;
+    final api = BiliApi(
+      client: MockClient((request) async {
+        paths.add(request.url.path);
+        sent = request.url;
+        return http.Response(jsonEncode(_dashPayload()), 200);
+      }),
+    );
+    final media = await api.resolve({
+      'aid': 117762332688672,
+      'cid': 44340546637,
+      'seasonId': 0,
+      'epId': 0,
+      'biz_id': 0,
+      'contentType': 0,
+      'qn': 64,
+      'accessKey': 'token-abc',
+      'title': 'x',
+    });
+    expect(paths, ['/x/player/playurl']);
+    expect(sent.queryParameters.containsKey('ep_id'), isFalse);
+    expect(media.isLive, isFalse);
+    expect(media.qn['curQn'], 64, reason: 'userDesireQn=64 → 720P');
+  });
+
+  test('epId 非零才走番剧接口', () async {
+    final paths = <String>[];
+    final api = BiliApi(
+      client: MockClient((request) async {
+        paths.add(request.url.path);
+        return http.Response(jsonEncode(_dashPayload()), 200);
+      }),
+    );
+    await api.resolve({'aid': 1, 'cid': 2, 'epId': 12345, 'title': 'x'});
+    expect(paths, ['/pgc/player/web/playurl']);
+  });
 }

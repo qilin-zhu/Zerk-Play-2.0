@@ -88,11 +88,10 @@ final class BiliApi {
 
   /// 手机发来的 `Play` 参数 → DASH 地址 + 画质。失败抛 [BiliException]。
   Future<BiliMedia> resolve(Map<String, Object?> params) async {
-    final aid = '${params['aid'] ?? params['oid'] ?? ''}';
-    final cid = '${params['cid'] ?? ''}';
-    var epId = '${params['epId'] ?? params['epid'] ?? ''}';
-    final room =
-        '${params['roomId'] ?? params['room_id'] ?? params['biz_id'] ?? ''}';
+    final aid = _field(params, 'aid', 'oid');
+    final cid = _field(params, 'cid');
+    final epId = _field(params, 'epId', 'epid');
+    final room = _field(params, 'roomId', 'room_id', 'biz_id');
     final key = '${params['accessKey'] ?? params['access_key'] ?? ''}';
     if (key.length > 4096 || key.contains(RegExp(r'[\r\n\x00]'))) {
       throw const BiliException('B站登录会话格式无效');
@@ -423,6 +422,28 @@ final class BiliApi {
     if (v is int) return v;
     if (v is num) return v.round();
     return int.tryParse('${v ?? ''}') ?? 0;
+  }
+
+  /// 数字类参数字段。**0 和空串都算「没给」**。
+  ///
+  /// Python 版的 `or` 语义里 0 是假值，`epId:0`、`biz_id:0` 都会落到空串；
+  /// Dart 里 `'${0}'` 是 `'0'`，曾把 `epId:0` 当成番剧号走了 pgc 接口（-404
+  /// 啥都木有），又把 `biz_id:0` 判成直播间去请求直播接口（-400 请求错误）——
+  /// 表现就是「这条视频播放不了」。
+  static String _field(
+    Map<String, Object?> params,
+    String k1, [
+    String? k2,
+    String? k3,
+  ]) {
+    for (final k in [k1, ?k2, ?k3]) {
+      final v = params[k];
+      if (v == null) continue;
+      final s = '$v'.trim();
+      if (s.isEmpty || s == '0') continue;
+      return s;
+    }
+    return '';
   }
 
   static bool _digits(String s) => s.isNotEmpty && int.tryParse(s) != null;

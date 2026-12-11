@@ -64,6 +64,9 @@ void main() {
       cast: _IdlePlayer(),
       uuid: '00000000-0000-4000-8000-000000000000',
       port: 0,
+      // 所有 SSDP 目标共用这一份描述：名字跟随设置里的设备名，DLNA 列表和
+      // B站列表显示同一个名字；B站的识别靠 X_brandName/服务类型，不靠名字。
+      friendlyName: '客厅 <电视>',
     );
     expect(await receiver.start(), isTrue);
   });
@@ -76,7 +79,7 @@ void main() {
     receiver.dlnaPort = 49152;
     final xml = await _get(receiver.boundPort, '/description.xml');
 
-    expect(xml, contains('<friendlyName>我的小电视</friendlyName>'));
+    expect(xml, contains('<friendlyName>客厅 &lt;电视&gt;</friendlyName>'));
     expect(xml, contains('<X_brandName>MobileTV</X_brandName>'));
     expect(xml, contains('<UDN>uuid:${receiver.identity}</UDN>'));
 
