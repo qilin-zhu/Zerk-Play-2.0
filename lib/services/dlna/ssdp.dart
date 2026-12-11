@@ -16,6 +16,7 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'description.dart';
 
@@ -84,6 +85,10 @@ final class SsdpResponder {
   Timer? _alive;
   bool _running = false;
 
+  /// 诊断用：已经记过日志的搜索目标，避免每秒刷屏。
+  final _answered = <String>{};
+  final _ignored = <String>{};
+
   bool get running => _running;
 
   /// 实际绑成功的地址，排查「搜不到」时看这个。
@@ -146,6 +151,24 @@ final class SsdpResponder {
     } on Object catch (e) {
       log('加入 SSDP 组播失败（$ip）：$e');
     }
+    if (iface == null) return;
+    try {
+      // 只 join 还不够：socket 绑的是具体地址，往组播地址 send 时出口网卡由
+      // IP_MULTICAST_IF 决定，不设就还走默认网卡（VPN）。收得到 M-SEARCH、
+      // 发不出 NOTIFY 通告时，靠「等设备自己冒出来」的控制点（B站 App 就是
+      // 这样找小电视的）永远看不到我们，而主动搜索的控制点却能搜到。
+      //
+      // dart:io 的 `multicastInterface` 只是个未实现的 setter（调了直接抛），
+      // 只能走 setRawOption；这个常量 Windows/macOS 是 9、Linux/Android 是 32。
+      final octets = ip.split('.').map(int.tryParse).toList();
+      if (octets.length != 4 || octets.any((o) => o == null)) return;
+      final option = Platform.isWindows || Platform.isMacOS || Platform.isIOS ? 9 : 32;
+      socket.setRawOption(
+        RawSocketOption(0 /* IPPROTO_IP */, option, Uint8List.fromList(octets.cast<int>())),
+      );
+    } on Object catch (e) {
+      log('设置 SSDP 组播出口失败（$ip）：$e');
+    }
   }
 
   Future<RawDatagramSocket?> _bind(String? ip) async {
@@ -192,13 +215,19 @@ final class SsdpResponder {
     final st = headers['st'];
     if (st == null) return;
     final wantAll = st == 'ssdp:all';
-    if (!wantAll && !_targets.contains(st)) return;
+    if (!wantAll && !_targets.contains(st)) {
+      // 「手机只搜到 DLNA、搜不到小电视」这类问题，八成就是这里被挡掉了：
+      // 控制点发的 ST 和我们的列表对不上。每个 ST 只记一次，够定位又不刷屏。
+      if (_ignored.add(st)) log('SSDP 忽略未注册的搜索目标：$st');
+      return;
+    }
     // 自己发的通告也会被自己收到（有些系统上），这里靠 MAN 头已经把非 M-SEARCH 挡掉了。
     final reply = wantAll ? _targets : [st];
     final ip = localFor?.call(dg.address.address) ?? localIp;
     final loc = ip == null
         ? location
         : (locationOn?.call(ip) ?? 'http://$ip:${_portOf(location)}/dd.xml');
+    if (_answered.add(st)) log('SSDP 应答 $st（来自 ${dg.address.address}）→ $loc');
     final out = _socketFor(ip) ?? socket;
     for (final target in reply) {
       // 不同服务可以落在不同端口（B站 NVA 在 9958 上单独开了一个描述服务）。

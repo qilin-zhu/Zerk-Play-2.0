@@ -155,6 +155,9 @@ final class DlnaRenderer {
 
   String? get address => _address;
 
+  /// HTTP 服务实际监听的端口。小电视那份描述要把标准三个服务指回这里。
+  int get port => _port;
+
   Future<void> start() async {
     if (_http != null) return;
     final address = addressOverride ?? await lanAddress();
@@ -197,15 +200,12 @@ final class DlnaRenderer {
         localFor: _localFor,
         locationOn: (ip) => 'http://$ip:$_port/dd.xml',
         extraTargets: extraTargets,
-        locationForTarget: extraLocation == null
-            ? null
-            : (st, loc) {
-                // 只有 B站那几个 ST 才换成 NVA 的地址，DLNA 的照旧。
-                if (!st.contains('NirvanaControl') && !extraTargets.contains(st)) return loc;
-                final ip = Uri.tryParse(loc)?.host;
-                return ip == null ? loc : extraLocation!(ip);
-              },
-        server: '${_platformName()}/10.0 UPnP/1.0 Zerk-Play/$modelNumber',
+        // NVA 起来以后，**所有**搜索目标都指向小电视那份描述，不再按 ST 分端口。
+        locationForTarget: extraLocation == null ? null : nvaLocationFor(extraLocation!),
+        // 小电视的身份就是 MobileTV，SERVER 头也照真机写——有些控制点拿它做粗筛。
+        server: extraLocation != null
+            ? '${_platformName()}/10.0 UPnP/1.0 MobileTV/1'
+            : '${_platformName()}/10.0 UPnP/1.0 Zerk-Play/$modelNumber',
         log: log,
       );
 
@@ -773,6 +773,21 @@ String _platformName() {
   if (Platform.isMacOS) return 'macOS';
   return 'Unknown';
 }
+
+/// 按 ST 改写 LOCATION：**任何**搜索目标都换成 NVA 的描述地址。
+///
+/// 手机 B站 App 只要拿到任意一条应答就会来读 description.xml，读到的必须是
+/// 「我的小电视」才算识别成功。以前按 ST 分成两份描述（MediaRenderer:1 → 普通
+/// DLNA 端口、NirvanaControl:3 → NVA 端口），手机按 UDN 去重，留下先到的那份，
+/// 投屏列表里就只剩一台普通 DLNA 设备——「手机只搜到 DLNA、搜不到小电视」。
+///
+/// NVA 那份描述里标准三个服务用绝对地址指回 DLNA 端口，所以它同时也是完整的
+/// MediaRenderer，电视 / Windows 的「播放到设备」照常可用。
+String Function(String st, String loc) nvaLocationFor(String Function(String ip) extra) =>
+    (_, loc) {
+      final ip = Uri.tryParse(loc)?.host;
+      return ip == null || ip.isEmpty ? loc : extra(ip);
+    };
 
 /// 本机在局域网里的 IPv4。挑法照 remote_setup 的规矩：优先 192.168/10/172.16，
 /// 虚拟网卡（VMware、WSL、Hyper-V…）往后排，否则 LOCATION 会给一个控制点

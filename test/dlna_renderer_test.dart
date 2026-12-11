@@ -153,6 +153,27 @@ void main() {
       expect(reply, contains('BOOTID.UPNP.ORG: 123\r\n'));
       expect(reply, endsWith('\r\n\r\n'));
     });
+
+    test('小电视起来后，任何 ST 的 LOCATION 都指向 NVA 描述', () {
+      // 「手机只搜到 DLNA、搜不到我的小电视」的根因就是这里：以前按 ST 分端口，
+      // 手机按 UDN 去重只留下先到的那份普通 DLNA 描述。
+      final rewrite = nvaLocationFor((ip) => 'http://$ip:9958/description.xml');
+      for (final st in [
+        'upnp:rootdevice',
+        'urn:schemas-upnp-org:device:MediaRenderer:1',
+        'urn:schemas-upnp-org:service:AVTransport:1',
+        'urn:app-bilibili-com:service:NirvanaControl:3',
+        'urn:schemas-upnp-org:service:NirvanaControl:3',
+      ]) {
+        expect(
+          rewrite(st, 'http://192.168.10.116:49152/dd.xml'),
+          'http://192.168.10.116:9958/description.xml',
+          reason: '$st 也必须指向小电视',
+        );
+      }
+      // 拿不到 host 时原样返回，不能把 LOCATION 改成空的。
+      expect(rewrite('upnp:rootdevice', ''), '');
+    });
   });
 
   group('设备描述', () {

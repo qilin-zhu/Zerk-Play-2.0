@@ -22,6 +22,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import '../bili/bili_api.dart';
+import 'description.dart';
 import 'nva_player.dart';
 import 'nva_frames.dart';
 
@@ -33,6 +34,15 @@ const nvaService = 'urn:app-bilibili-com:service:NirvanaControl:3';
 const nvaServiceLegacy = 'urn:schemas-upnp-org:service:NirvanaControl:3';
 
 const nvaPort = 9958;
+
+/// 标准 DLNA 三服务：(serviceId 后缀, serviceType, controlURL, eventURL, SCPDURL)。
+/// 小电视那份描述要把它们绝对指到 DLNA 端口——这份描述是**所有** SSDP 目标共用
+/// 的，电视和 Windows 也会读它。
+const _dlnaServices = <(String, String, String, String, String)>[
+  ('AVTransport', DlnaPaths.avt, DlnaPaths.avtControl, DlnaPaths.avtEvent, DlnaPaths.avtDesc),
+  ('RenderingControl', DlnaPaths.rcs, DlnaPaths.rcsControl, DlnaPaths.rcsEvent, DlnaPaths.rcsDesc),
+  ('ConnectionManager', DlnaPaths.cms, DlnaPaths.cmsControl, DlnaPaths.cmsEvent, DlnaPaths.cmsDesc),
+];
 
 /// `OnPlayState` 的取值，对齐手机端（3 加载、4 播放、5 暂停、7 空闲）。
 const _playState = {'LOADING': 3, 'PLAYING': 4, 'PAUSED': 5, 'IDLE': 7};
@@ -55,6 +65,10 @@ final class NvaReceiver {
   final String uuid;
 
   final int port;
+
+  /// DLNA 接收端的 HTTP 端口。起来以后由 [DlnaService] 填进来，描述里标准三个
+  /// 服务要靠它指回真正处理 SOAP 的那一侧。为 0 表示还没起来（描述里就不报）。
+  int dlnaPort = 0;
 
   final BiliApi api;
 
@@ -595,34 +609,42 @@ final class NvaReceiver {
   }
 
   String _descriptionXml(String host) {
-    final base = 'http://$host:$boundPort';
+    final nvaBase = 'http://$host:$boundPort';
+    final dlnaBase = dlnaPort > 0 ? 'http://$host:$dlnaPort' : null;
     final services = [
-      for (final n in ['AVTransport', 'RenderingControl', 'ConnectionManager'])
-        '<service><serviceType>urn:schemas-upnp-org:service:$n:1</serviceType>'
-            '<serviceId>urn:upnp-org:serviceId:$n</serviceId>'
-            '<controlURL>$base/upnp/control/${n}1</controlURL>'
-            '<eventSubURL>$base/upnp/event/${n}1</eventSubURL>'
-            '<SCPDURL>$base/upnp/scpd/$n.xml</SCPDURL></service>',
+      // 标准三服务：用**绝对地址**指回 DLNA 端口。这份描述被所有 SSDP 目标共用，
+      // 电视 / Windows「播放到设备」读到的也是它，相对路径会拼到 9958 上而 404。
+      if (dlnaBase != null)
+        for (final s in _dlnaServices)
+          '<service><serviceType>${s.$2}</serviceType>'
+              '<serviceId>urn:upnp-org:serviceId:${s.$1}</serviceId>'
+              '<controlURL>$dlnaBase${s.$3}</controlURL>'
+              '<eventSubURL>$dlnaBase${s.$4}</eventSubURL>'
+              '<SCPDURL>$dlnaBase${s.$5}</SCPDURL></service>',
+      '<service><serviceType>$nvaService</serviceType>'
+          '<serviceId>urn:app-bilibili-com:serviceId:NirvanaControl</serviceId>'
+          '<controlURL>$nvaBase/NirvanaControl/action</controlURL>'
+          '<eventSubURL>$nvaBase/NirvanaControl/event</eventSubURL>'
+          '<SCPDURL>$nvaBase/dlna/NirvanaControl.xml</SCPDURL></service>',
     ].join();
     return '<?xml version="1.0"?>'
-        '<root xmlns="urn:schemas-upnp-org:device-1-0"><specVersion><major>1</major><minor>0</minor>'
-        '</specVersion><device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>'
+        '<root xmlns="urn:schemas-upnp-org:device-1-0"'
+        ' xmlns:dlna="urn:schemas-dlna-org:device-1-0">'
+        '<specVersion><major>1</major><minor>0</minor></specVersion>'
+        '<URLBase>$nvaBase</URLBase>'
+        '<device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>'
         '<friendlyName>我的小电视</friendlyName>'
         '<manufacturer>Bilibili Inc.</manufacturer>'
         '<manufacturerURL>https://bilibili.com/</manufacturerURL>'
         '<modelName>MobileTV NVA compatibility</modelName>'
-        '<modelDescription>Zerk Play</modelDescription>'
+        '<modelDescription>云视听小电视</modelDescription>'
+        '<modelNumber>1.0</modelNumber>'
         '<UDN>uuid:$identity</UDN>'
+        '<dlna:X_DLNADOC>DMR-1.50</dlna:X_DLNADOC>'
         '<X_brandName>MobileTV</X_brandName>'
         '<hostVersion>25</hostVersion><ottVersion>106400</ottVersion>'
-        '<channelName>master</channelName><capability>0</capability>'
-        '<serviceList>$services'
-        '<service><serviceType>$nvaService</serviceType>'
-        '<serviceId>urn:app-bilibili-com:serviceId:NirvanaControl</serviceId>'
-        '<controlURL>/NirvanaControl/action</controlURL>'
-        '<eventSubURL>/NirvanaControl/event</eventSubURL>'
-        '<SCPDURL>/dlna/NirvanaControl.xml</SCPDURL></service>'
-        '</serviceList></device></root>';
+        '<channelName>master</channelName><capability>254</capability>'
+        '<serviceList>$services</serviceList></device></root>';
   }
 
   String _scpdXml() {

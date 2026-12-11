@@ -87,6 +87,9 @@ final class DlnaService {
       _renderer = renderer;
       renderer.status.addListener(_pipStatus);
       await renderer.start();
+      // 小电视那份描述要带上标准 DLNA 服务（绝对地址指回 49152），手机认成小电视
+      // 的同时，电视 / Windows「播放到设备」也还能用。端口只有 start() 之后才有。
+      if (nvaOk) nva.dlnaPort = renderer.port;
       status.value = renderer.status.value;
       _log('设备「$resolved」${renderer.status.value.running ? '已上线' : '启动失败'}');
     } finally {
