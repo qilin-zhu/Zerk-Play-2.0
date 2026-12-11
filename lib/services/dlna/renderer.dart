@@ -26,7 +26,9 @@ import 'xml.dart';
 /// （不少电视每秒一次 GetPositionInfo），异步读会把这种轮询放大成排队。
 abstract interface class DlnaOutput {
   /// 起播（或换片）。换片要先停掉上一部。
-  Future<void> play(Uri uri, {String? title});
+  ///
+  /// [audio] 是独立音轨：B站的 DASH 音视频分成两条流，只给视频那条会没声音。
+  Future<void> play(Uri uri, {Uri? audio, String? title});
 
   Future<void> resume();
 
@@ -85,7 +87,15 @@ final class DlnaRenderer {
     this.log = _noop,
     this.addressOverride,
     this.withSsdp = true,
+    this.extraTargets = const <String>[],
+    this.extraLocation,
   });
+
+  /// 额外的 SSDP 搜索目标（B站投屏的 ST），`ssdp:all` 时也会一起应答。
+  final List<String> extraTargets;
+
+  /// 这些额外目标该指向哪个设备描述（它们在另一个端口上）。
+  final String Function(String ip)? extraLocation;
 
   /// `uuid:xxxxxxxx-…`，装上以后就固定，控制点靠它去重。
   final String uuid;
@@ -186,6 +196,15 @@ final class DlnaRenderer {
         interfaces: _ifaces,
         localFor: _localFor,
         locationOn: (ip) => 'http://$ip:$_port/dd.xml',
+        extraTargets: extraTargets,
+        locationForTarget: extraLocation == null
+            ? null
+            : (st, loc) {
+                // 只有 B站那几个 ST 才换成 NVA 的地址，DLNA 的照旧。
+                if (!st.contains('NirvanaControl') && !extraTargets.contains(st)) return loc;
+                final ip = Uri.tryParse(loc)?.host;
+                return ip == null ? loc : extraLocation!(ip);
+              },
         server: '${_platformName()}/10.0 UPnP/1.0 Zerk-Play/$modelNumber',
         log: log,
       );

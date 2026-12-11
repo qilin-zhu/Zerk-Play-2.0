@@ -22,7 +22,6 @@ import '../../playback/player_settings.dart';
 import '../../playback/subtitle_style.dart';
 import '../../playback/trailer/trailer_player.dart';
 import '../../playback/transcode_quality.dart';
-import '../../services/dlna/bili_login.dart';
 import '../../services/dlna/renderer.dart';
 import '../../services/updater/updater.dart';
 import '../core/navigation.dart';
@@ -32,7 +31,6 @@ import '../focus/tv_focusable.dart';
 import '../theme/tokens.dart';
 import '../widgets/common.dart';
 import '../widgets/exit_app.dart';
-import '../widgets/qr_view.dart';
 import '../widgets/media_row.dart';
 import '../widgets/remote_setup_panel.dart';
 import '../widgets/setting_rows.dart';
@@ -208,75 +206,6 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Widget _intro(String text) => Padding(padding: const EdgeInsets.only(bottom: 20), child: Text(text, style: Zt.body));
 
-  /// 设置 → 投屏接收 里的 B站账号块：没登录给二维码，登录了显示昵称 + 退出。
-  Widget _biliLogin(AppServices services, L10n l10n) {
-    return ValueListenableBuilder<BiliLoginUi>(
-      valueListenable: services.dlna.bili,
-      builder: (context, ui, _) {
-        if (ui.loggedIn) {
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 20),
-            child: Row(
-              children: [
-                const Icon(Icons.check_circle_rounded, size: 22, color: Zc.success),
-                const SizedBox(width: 10),
-                Expanded(child: Text(l10n.biliLoggedIn(ui.name ?? '—'), style: Zt.meta)),
-                TvButton(
-                  label: l10n.biliSignOut,
-                  icon: Icons.logout_rounded,
-                  onSelect: () => unawaited(services.dlna.signOutBili()),
-                ),
-              ],
-            ),
-          );
-        }
-        final hint = switch (ui.state) {
-          BiliLoginState.scanned => l10n.biliScanned,
-          BiliLoginState.expired => l10n.biliExpired,
-          BiliLoginState.failed => ui.error ?? l10n.biliFailed,
-          _ => l10n.biliHint,
-        };
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 20),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (ui.qrUrl != null)
-                QrView(data: ui.qrUrl!, size: 124)
-              else
-                SizedBox(
-                  width: 144,
-                  height: 144,
-                  child: Center(
-                    child: ui.state == BiliLoginState.failed
-                        ? const Icon(Icons.qr_code_2_rounded, size: 64, color: Zc.textFaint)
-                        : const CircularProgressIndicator(color: Zc.accent),
-                  ),
-                ),
-              const SizedBox(width: 28),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(l10n.biliTitle, style: Zt.label),
-                    const SizedBox(height: 8),
-                    Text(hint, style: Zt.body.copyWith(color: ui.state == BiliLoginState.failed ? Zc.danger : null)),
-                    const SizedBox(height: 14),
-                    TvButton(
-                      label: ui.qrUrl == null ? l10n.biliGetQr : l10n.biliRefreshQr,
-                      icon: Icons.qr_code_scanner_rounded,
-                      onSelect: () => unawaited(services.dlna.startBiliLogin()),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
   List<Widget> _items(_Section section, PlayerSettings p) {
     final services = AppServicesScope.of(context);
     final app = services.settings;
@@ -334,14 +263,12 @@ class _SettingsPageState extends State<SettingsPage> {
               hint: l10n.dlnaDeviceNameHint,
               onChanged: (v) => services.updateSettings(app.copyWith(dlnaDeviceName: v)),
             ),
-            // 状态与「B站账号」是同一个设置项的内容，并排显示、不单开卡片。
-            // 这张二维码是给手机 B站 App 扫码登录的（拿 TV 端 token 才能要 1080P），
-            // 不是投屏服务地址。
+            // 投屏状态：地址 + 有没有起来。B站 1080P 那条路（NVA）与 DLNA 一起，
+            // 不需要在这里登录账号——登录态是手机投屏时自己带过来的。
             ValueListenableBuilder<DlnaStatus>(
               valueListenable: services.dlna.status,
               builder: (context, status, _) => _intro(_dlnaStatus(status, l10n)),
             ),
-            _biliLogin(services, l10n),
           ],
         ];
       case _Section.picture:

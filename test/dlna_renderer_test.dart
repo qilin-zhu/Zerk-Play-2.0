@@ -30,7 +30,7 @@ final class _FakeOutput implements DlnaOutput {
   int volume = 100;
 
   @override
-  Future<void> play(Uri uri, {String? title}) async {
+  Future<void> play(Uri uri, {Uri? audio, String? title}) async {
     calls.add('play');
     this.uri = uri;
     playing = true;

@@ -13,16 +13,32 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import 'package:canvas_danmaku/canvas_danmaku.dart';
+
 import '../../l10n/l10n.dart';
+import '../../services/bili/bili_api.dart';
 import '../../ui/core/tv_scale.dart';
 import '../../ui/theme/tokens.dart';
 import '../trailer/trailer_player.dart';
 import 'cast_player.dart';
 
 class DlnaCastPage extends StatefulWidget {
-  const DlnaCastPage({super.key, required this.cast, required this.sourceName, required this.onExit});
+  const DlnaCastPage({
+    super.key,
+    required this.cast,
+    required this.sourceName,
+    required this.onExit,
+    this.danmaku,
+    this.danmakuOn,
+  });
 
   final DlnaCast cast;
+
+  /// B站投屏时这条稿件（cid）的全量弹幕；普通 DLNA 投屏没有。
+  final ValueListenable<List<BiliDanmaku>>? danmaku;
+
+  /// 手机上的「弹幕开关」。
+  final ValueListenable<bool>? danmakuOn;
 
   /// 推流过来的控制点名字（手机型号之类），拿不到就显示「投屏」。
   final String sourceName;
@@ -38,6 +54,10 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
   ValueListenable<TrailerState>? _state;
   bool _exiting = false;
 
+  /// 按秒索引的弹幕：每帧只看当前这一秒，不必线性扫全表。
+  Map<int, List<BiliDanmaku>> _dmBySecond = const {};
+  bool _dmOn = true;
+
   /// 界面元素（左上卡片、底部进度）是否可见。正常播放三秒后隐藏。
   bool _chrome = true;
   Timer? _hideTimer;
@@ -47,6 +67,10 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
     super.initState();
     _state = widget.cast.playerState;
     _state?.addListener(_onTick);
+    widget.danmaku?.addListener(_onDanmaku);
+    widget.danmakuOn?.addListener(_onDanmakuOn);
+    _onDanmakuOn();
+    _onDanmaku();
     WidgetsBinding.instance.addPostFrameCallback((_) => _onTick());
   }
 
@@ -54,7 +78,24 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
   void dispose() {
     _hideTimer?.cancel();
     _state?.removeListener(_onTick);
+    widget.danmaku?.removeListener(_onDanmaku);
+    widget.danmakuOn?.removeListener(_onDanmakuOn);
     super.dispose();
+  }
+
+  void _onDanmakuOn() {
+    final on = widget.danmakuOn?.value ?? true;
+    if (on == _dmOn) return;
+    if (mounted) setState(() => _dmOn = on);
+  }
+
+  void _onDanmaku() {
+    final list = widget.danmaku?.value ?? const <BiliDanmaku>[];
+    final bySecond = <int, List<BiliDanmaku>>{};
+    for (final d in list) {
+      bySecond.putIfAbsent(d.at.inSeconds, () => <BiliDanmaku>[]).add(d);
+    }
+    if (mounted) setState(() => _dmBySecond = bySecond);
   }
 
   void _onTick() {
@@ -116,6 +157,19 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
               fit: StackFit.expand,
               children: [
                 if (s.textureId != null) Texture(textureId: s.textureId!, filterQuality: FilterQuality.medium),
+                if (_dmOn && _dmBySecond.isNotEmpty)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(48, 24, 48, 96),
+                        child: _CastDanmaku(
+                          position: s.position,
+                          paused: s.paused || s.textureId == null,
+                          bySecond: _dmBySecond,
+                        ),
+                      ),
+                    ),
+                  ),
                 if (s.textureId == null)
                   Center(
                     child: Text(
@@ -232,5 +286,146 @@ class _Bar extends StatelessWidget {
     final s = t % 60;
     String two(int v) => v.toString().padLeft(2, '0');
     return h > 0 ? '$h:${two(m)}:${two(s)}' : '${two(m)}:${two(s)}';
+  }
+}
+
+
+/// B站投屏的弹幕层。
+///
+/// 只做「按播放时间轴把弹幕送进画布」这一件事：`canvas_danmaku` 自己负责滚动、
+/// 轨道分配与淡出。三条带子（顶部固定 / 滚动 / 底部固定）分别一个
+/// [DanmakuScreen]，各自的大小决定能放几行。
+class _CastDanmaku extends StatefulWidget {
+  const _CastDanmaku({required this.position, required this.paused, required this.bySecond});
+
+  final Duration position;
+  final bool paused;
+  final Map<int, List<BiliDanmaku>> bySecond;
+
+  @override
+  State<_CastDanmaku> createState() => _CastDanmakuState();
+}
+
+class _CastDanmakuState extends State<_CastDanmaku> {
+  DanmakuController<Object?>? _scroll;
+  DanmakuController<Object?>? _top;
+  DanmakuController<Object?>? _bottom;
+
+  int _second = -1;
+
+  static const _option = DanmakuOption(
+    fontSize: 22,
+    fontWeight: 5,
+    opacity: 1,
+    area: 1,
+    duration: 11,
+    lineHeight: 1.35,
+    strokeWidth: 1.6,
+    safeArea: false,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _sync());
+  }
+
+  @override
+  void didUpdateWidget(_CastDanmaku old) {
+    super.didUpdateWidget(old);
+    if (old.position != widget.position || old.paused != widget.paused || old.bySecond != widget.bySecond) {
+      _sync();
+    }
+  }
+
+  Iterable<DanmakuController<Object?>?> get _controllers => [_scroll, _top, _bottom];
+
+  void _sync() {
+    if (!mounted) return;
+    for (final c in _controllers) {
+      if (widget.paused) {
+        c?.pause();
+      } else {
+        c?.resume();
+      }
+    }
+    if (widget.paused) return;
+    final sec = widget.position.inSeconds;
+    // 跳转（拖进度条 / 换集）超过两秒：画布上那些弹幕属于另一条时间轴。
+    if (_second < 0 || sec < _second || sec - _second > 2) {
+      for (final c in _controllers) {
+        c?.clear();
+      }
+      _second = sec - 1;
+    }
+    if (sec <= _second) return;
+    for (var s = _second + 1; s <= sec; s++) {
+      for (final d in widget.bySecond[s] ?? const <BiliDanmaku>[]) {
+        _add(d);
+      }
+    }
+    _second = sec;
+  }
+
+  void _add(BiliDanmaku d) {
+    final controller = switch (d.mode) {
+      4 => _bottom,
+      5 => _top,
+      _ => _scroll,
+    };
+    controller?.addDanmaku(DanmakuContentItem<Object?>(
+      d.text,
+      color: Color(0xFF000000 | (d.color & 0xFFFFFF)),
+      type: switch (d.mode) {
+        4 => DanmakuItemType.bottom,
+        5 => DanmakuItemType.top,
+        _ => DanmakuItemType.scroll,
+      },
+    ));
+  }
+
+  Widget _screen(String band, void Function(DanmakuController<Object?>) assign) => DanmakuScreen<Object?>(
+        key: ValueKey('cast-danmaku:$band'),
+        option: _option,
+        createdController: (c) {
+          assign(c);
+          if (widget.paused) c.pause();
+          _sync();
+        },
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final height = constraints.maxHeight;
+        if (!height.isFinite || height <= 0) return const SizedBox.shrink();
+        return Stack(
+          children: [
+            Positioned(
+              left: 0,
+              right: 0,
+              top: 0,
+              height: height * 0.14,
+              child: _screen('top', (c) => _top = c),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              top: height * 0.14,
+              height: height * 0.6,
+              child: _screen('scroll', (c) => _scroll = c),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: height * 0.14,
+              child: _screen('bottom', (c) => _bottom = c),
+            ),
+          ],
+        );
+      },
+    );
   }
 }

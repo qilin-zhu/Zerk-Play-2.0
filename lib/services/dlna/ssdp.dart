@@ -31,8 +31,18 @@ final class SsdpResponder {
     this.interfaces = const <NetworkInterface>[],
     this.localFor,
     this.locationOn,
+    this.extraTargets = const <String>[],
+    this.locationForTarget,
     this.log = _noop,
   });
+
+  /// 额外要应答的搜索目标。B站投屏走它自己的 ST
+  /// （`urn:app-bilibili-com:service:NirvanaControl:3`），而且它的设备描述在
+  /// 另一个端口上（NVA 专用），所以要能按 ST 换 LOCATION。
+  final List<String> extraTargets;
+
+  /// 按 ST 改写 LOCATION：同一个设备上不同服务可以指向不同端口。
+  final String Function(String st, String location)? locationForTarget;
 
   final String uuid;
 
@@ -87,6 +97,7 @@ final class SsdpResponder {
         DlnaPaths.avt,
         DlnaPaths.rcs,
         DlnaPaths.cms,
+        ...extraTargets,
       ];
 
   Future<void> start() async {
@@ -190,7 +201,9 @@ final class SsdpResponder {
         : (locationOn?.call(ip) ?? 'http://$ip:${_portOf(location)}/dd.xml');
     final out = _socketFor(ip) ?? socket;
     for (final target in reply) {
-      _send(out, dg.address, dg.port, _searchResponse(target, loc));
+      // 不同服务可以落在不同端口（B站 NVA 在 9958 上单独开了一个描述服务）。
+      final targetLoc = locationForTarget?.call(target, loc) ?? loc;
+      _send(out, dg.address, dg.port, _searchResponse(target, targetLoc));
     }
   }
 
@@ -232,10 +245,11 @@ final class SsdpResponder {
       // 每块网卡都发一遍，通告里的 LOCATION 用这块网卡自己的地址。
       final loc = ip == null ? location : (locationOn?.call(ip) ?? location);
       for (final nt in _targets) {
+        final ntLoc = locationForTarget?.call(nt, loc) ?? loc;
         final msg = 'NOTIFY * HTTP/1.1\r\n'
             'HOST: $_group:$_port\r\n'
             '${nts == 'ssdp:alive' ? 'CACHE-CONTROL: max-age=1800\r\n' : ''}'
-            'LOCATION: $loc\r\n'
+            'LOCATION: $ntLoc\r\n'
             'NT: $nt\r\n'
             'NTS: $nts\r\n'
             'SERVER: $server\r\n'
