@@ -11,6 +11,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zerk_play/services/dlna/description.dart';
 import 'package:zerk_play/services/dlna/renderer.dart';
+import 'package:zerk_play/services/dlna/ssdp.dart';
 import 'package:zerk_play/services/dlna/xml.dart';
 
 final class _FakeOutput implements DlnaOutput {
@@ -132,6 +133,25 @@ void main() {
     test('没有默认地址时用第一个本机地址，都没有就回环', () {
       expect(pickLocalFor(locals, '10.0.0.8', null), '192.168.36.33');
       expect(pickLocalFor(const [], '10.0.0.8', null), '127.0.0.1');
+    });
+  });
+
+  group('SSDP 应答', () {
+    test('LOCATION 用的是算出来的地址，不是默认地址', () {
+      // 曾经这里写成字段 `$location`，按来源网段算出来的地址被丢掉，
+      // 多网段机器上就是「设备看得到、点了没反应」。
+      final reply = ssdpSearchResponse(
+        st: 'urn:schemas-upnp-org:device:MediaRenderer:1',
+        loc: 'http://192.168.10.116:49152/dd.xml',
+        usn: 'uuid:aaa::urn:schemas-upnp-org:device:MediaRenderer:1',
+        server: 'Windows/10.0 UPnP/1.0 Zerk-Play/2.10.46',
+        bootId: 123,
+      );
+      expect(reply, startsWith('HTTP/1.1 200 OK\r\n'));
+      expect(reply, contains('LOCATION: http://192.168.10.116:49152/dd.xml\r\n'));
+      expect(reply, contains('ST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n'));
+      expect(reply, contains('BOOTID.UPNP.ORG: 123\r\n'));
+      expect(reply, endsWith('\r\n\r\n'));
     });
   });
 

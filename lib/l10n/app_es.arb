@@ -733,6 +733,8 @@
   "dlnaStopped": "No iniciado",
   "dlnaNoNetwork": "No se encontró una dirección de red local",
   "dlnaAddress": "Dirección del servicio",
+  "dlnaScanTitle": "Escanear para conectar",
+  "dlnaScanHint": "Si el teléfono no encuentra este dispositivo, escanea este código para obtener la dirección del servicio y añadirla manualmente. El código QR contiene la dirección anterior.",
   "dlnaCastNow": "Reproduciendo cast",
   "dlnaCastLoading": "Abriendo…",
   "dlnaCastFailed": "Esta dirección no se puede reproducir",

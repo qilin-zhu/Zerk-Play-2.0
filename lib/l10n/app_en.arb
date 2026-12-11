@@ -1718,6 +1718,8 @@
   "dlnaStopped": "Not running",
   "dlnaNoNetwork": "No local network address found",
   "dlnaAddress": "Service address",
+  "dlnaScanTitle": "Scan to connect",
+  "dlnaScanHint": "If the phone cannot find this device, scan this code to get the service address and add it manually. The QR content is the service address above.",
   "dlnaCastNow": "Casting now",
   "dlnaCastLoading": "Opening…",
   "dlnaCastFailed": "This address cannot be played",

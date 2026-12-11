@@ -6,6 +6,12 @@
 /// 端口 1900 常常已经被系统自带的 SSDP 服务占着（Windows 尤其），所以必须先
 /// 带 SO_REUSEADDR 绑定；绑不上就只发通告不应答——设备仍会出现在列表里（靠
 /// 通告），只是点「搜索设备」时慢一点。
+///
+/// **每块网卡各绑一个 socket**：只绑 `0.0.0.0:1900` 再 join 一次组播是不够的。
+/// 系统会把这一次加入落到「默认组播网卡」上（这台机器上是 VPN 的 et_12_s5sz），
+/// 手机在 WLAN 网段喊 M-SEARCH，包根本进不到 socket 里——表现就是「手机搜不到
+/// 设备」。所以按网卡逐个绑定 + 逐个加入组播，应答也从「对端所在网段那块网卡」
+/// 的 socket 发出，源地址和 LOCATION 才都对得上。
 library;
 
 import 'dart:async';
@@ -22,12 +28,15 @@ final class SsdpResponder {
     required this.location,
     required this.server,
     this.locationFor,
+    this.interfaces = const <NetworkInterface>[],
+    this.localFor,
+    this.locationOn,
     this.log = _noop,
   });
 
   final String uuid;
 
-  /// 设备描述地址（`http://<lan-ip>:<port>/dd.xml`）。通告（NOTIFY）用它。
+  /// 设备描述地址（`http://<lan-ip>:<port>/dd.xml`）。通告（NOTIFY）的兜底值。
   final String location;
 
   /// 应答 M-SEARCH 时按控制点的来源地址重算 LOCATION。
@@ -37,17 +46,38 @@ final class SsdpResponder {
   /// 表现就是「列表里看得到、点了没反应」。
   final String Function(String? remoteIp)? locationFor;
 
+  /// 要监听哪些网卡。每块网卡各绑一个 1900 socket，并**在这块网卡上**加入组播
+  /// （`joinMulticast` 的第二个参数）。不传网卡时系统会把加入落到默认网卡上，
+  /// 这台机器上就是 VPN——手机在 WLAN 网段喊 M-SEARCH，包根本进不来。
+  final List<NetworkInterface> interfaces;
+
+  /// 给一个对端地址，返回应该用来回包的本机地址（[interfaces] 里的一个）。
+  final String? Function(String? remoteIp)? localFor;
+
+  /// 某块网卡上的设备描述地址，通告按网卡逐个发，LOCATION 才对得上。
+  final String Function(String localIp)? locationOn;
+
   /// `SERVER` 头，控制点只用来显示，不影响功能。
   final String server;
 
   final void Function(String message) log;
 
-  RawDatagramSocket? _socket;
+  /// 绑在 `0.0.0.0:1900` 上的兜底 socket（按网卡绑失败时仍然能应答）。
+  RawDatagramSocket? _any;
+
+  /// 按本机地址分开的 socket，应答从对端同网段的那块发出去。
+  final _byIp = <String, RawDatagramSocket>{};
+
+  /// 地址 → 所属网卡，退组播时要和加入时用同一块。
+  final _ifaceByIp = <String, NetworkInterface>{};
+
   Timer? _alive;
-  bool _multicast = false;
   bool _running = false;
 
   bool get running => _running;
+
+  /// 实际绑成功的地址，排查「搜不到」时看这个。
+  List<String> get boundAddresses => _byIp.keys.toList();
 
   /// 我们能应答的搜索目标。`ssdp:all` 和 rootdevice 单独处理。
   List<String> get _targets => [
@@ -61,22 +91,34 @@ final class SsdpResponder {
 
   Future<void> start() async {
     _running = true;
-    final socket = await _bind();
-    if (socket == null) {
-      log('SSDP 1900 端口被占用，只能靠通告被发现');
-    } else {
-      _socket = socket;
-      try {
-        socket.joinMulticast(InternetAddress(_group));
-        _multicast = true;
-      } on Object catch (e) {
-        log('加入 SSDP 组播失败：$e');
+    for (final iface in interfaces) {
+      for (final a in iface.addresses) {
+        if (a.type != InternetAddressType.IPv4 || a.isLoopback || a.isLinkLocal) continue;
+        final ip = a.address;
+        final socket = await _bind(ip);
+        if (socket == null) continue;
+        _byIp[ip] = socket;
+        _ifaceByIp[ip] = iface;
+        _join(socket, iface, ip);
+        socket.listen((e) => _onPacket(socket, ip, e),
+            onError: (Object e) => log('SSDP 收包出错（$ip）：$e'));
       }
-      socket.listen(_onPacket, onError: (Object e) {
-        // 组播收不到不该把服务弄挂：控制点轮询 HTTP 也能工作。
-        log('SSDP 收包出错：$e');
-      });
     }
+    // 兜底：按网卡全绑失败时，至少还能用 0.0.0.0 应答（单网卡机器上就是它）。
+    if (_byIp.isEmpty) {
+      final socket = await _bind(null);
+      if (socket == null) {
+        log('SSDP 1900 端口被占用，只能靠通告被发现');
+      } else {
+        _any = socket;
+        _join(socket, null, '0.0.0.0');
+        socket.listen((e) => _onPacket(socket, null, e),
+            onError: (Object e) => log('SSDP 收包出错：$e'));
+      }
+    } else {
+      log('SSDP 监听：${boundAddresses.join('、')}');
+    }
+
     _announce('ssdp:alive');
     // 通告有丢失概率，UPnP 惯例是连发三遍（间隔 100ms，避开同一瞬的拥塞）。
     for (var i = 0; i < 2; i++) {
@@ -85,12 +127,24 @@ final class SsdpResponder {
     _alive = Timer.periodic(const Duration(minutes: 12), (_) => _announce('ssdp:alive'));
   }
 
-  Future<RawDatagramSocket?> _bind() async {
+  void _join(RawDatagramSocket socket, NetworkInterface? iface, String ip) {
+    try {
+      // 第二个参数是关键：不传网卡时系统把组播加入落到默认网卡（这台机器上是
+      // VPN），WLAN 那边的 M-SEARCH 就永远收不到。
+      socket.joinMulticast(InternetAddress(_group), iface);
+    } on Object catch (e) {
+      log('加入 SSDP 组播失败（$ip）：$e');
+    }
+  }
+
+  Future<RawDatagramSocket?> _bind(String? ip) async {
+    final address = ip == null ? InternetAddress.anyIPv4 : InternetAddress(ip);
     for (final reusePort in [false, true]) {
       try {
-        return await RawDatagramSocket.bind(InternetAddress.anyIPv4, _port, reuseAddress: true, reusePort: reusePort);
+        return await RawDatagramSocket.bind(address, _port,
+            reuseAddress: true, reusePort: reusePort);
       } on Object catch (e) {
-        log('绑定 1900（reusePort=$reusePort）失败：$e');
+        log('绑定 $ip:1900（reusePort=$reusePort）失败：$e');
       }
     }
     return null;
@@ -100,22 +154,26 @@ final class SsdpResponder {
     _running = false;
     _alive?.cancel();
     _alive = null;
-    if (_socket != null) {
-      _announce('ssdp:byebye');
-      if (_multicast) {
-        try {
-          _socket!.leaveMulticast(InternetAddress(_group));
-        } on Object catch (_) {}
-        _multicast = false;
-      }
-      _socket!.close();
-      _socket = null;
+    final sockets = [..._byIp.values, ?_any];
+    if (sockets.isNotEmpty) _announce('ssdp:byebye');
+    for (final e in _byIp.entries) {
+      try {
+        e.value.leaveMulticast(InternetAddress(_group), _ifaceByIp[e.key]);
+      } on Object catch (_) {}
+      e.value.close();
     }
+    try {
+      _any?.leaveMulticast(InternetAddress(_group));
+    } on Object catch (_) {}
+    _any?.close();
+    _byIp.clear();
+    _ifaceByIp.clear();
+    _any = null;
   }
 
-  void _onPacket(RawSocketEvent event) {
+  void _onPacket(RawDatagramSocket socket, String? localIp, RawSocketEvent event) {
     if (event != RawSocketEvent.read) return;
-    final dg = _socket?.receive();
+    final dg = socket.receive();
     if (dg == null) return;
     final text = String.fromCharCodes(dg.data);
     if (!text.startsWith('M-SEARCH')) return;
@@ -126,23 +184,33 @@ final class SsdpResponder {
     if (!wantAll && !_targets.contains(st)) return;
     // 自己发的通告也会被自己收到（有些系统上），这里靠 MAN 头已经把非 M-SEARCH 挡掉了。
     final reply = wantAll ? _targets : [st];
-    final loc = locationFor?.call(dg.address.address) ?? location;
+    final ip = localFor?.call(dg.address.address) ?? localIp;
+    final loc = ip == null
+        ? location
+        : (locationOn?.call(ip) ?? 'http://$ip:${_portOf(location)}/dd.xml');
+    final out = _socketFor(ip) ?? socket;
     for (final target in reply) {
-      _send(dg.address, dg.port, _searchResponse(target, loc));
+      _send(out, dg.address, dg.port, _searchResponse(target, loc));
     }
   }
 
-  String _searchResponse(String st, String loc) => 'HTTP/1.1 200 OK\r\n'
-      'CACHE-CONTROL: max-age=1800\r\n'
-      'DATE: ${HttpDate.format(DateTime.now())}\r\n'
-      'EXT:\r\n'
-      'LOCATION: $location\r\n'
-      'SERVER: $server\r\n'
-      'ST: $st\r\n'
-      'USN: ${_usn(st)}\r\n'
-      'BOOTID.UPNP.ORG: ${_bootId()}\r\n'
-      'CONFIGID.UPNP.ORG: 0\r\n'
-      '\r\n';
+  /// 回包要走对端同网段那块网卡：源地址和 LOCATION 才会一致。
+  RawDatagramSocket? _socketFor(String? ip) {
+    if (ip != null) {
+      final s = _byIp[ip];
+      if (s != null) return s;
+    }
+    if (_byIp.isNotEmpty) return _byIp.values.first;
+    return _any;
+  }
+
+  String _searchResponse(String st, String loc) => ssdpSearchResponse(
+        st: st,
+        loc: loc,
+        usn: _usn(st),
+        server: server,
+        bootId: _bootId(),
+      );
 
   String _usn(String st) {
     final dev = 'uuid:${uuid.split(':').last}';
@@ -155,26 +223,32 @@ final class SsdpResponder {
   int _bootId() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
   void _announce(String nts) {
-    final socket = _socket;
-    if (socket == null) return;
-    for (final nt in _targets) {
-      final msg = 'NOTIFY * HTTP/1.1\r\n'
-          'HOST: $_group:$_port\r\n'
-          '${nts == 'ssdp:alive' ? 'CACHE-CONTROL: max-age=1800\r\n' : ''}'
-          'LOCATION: $location\r\n'
-          'NT: $nt\r\n'
-          'NTS: $nts\r\n'
-          'SERVER: $server\r\n'
-          'USN: ${_usn(nt)}\r\n'
-          'BOOTID.UPNP.ORG: ${_bootId()}\r\n'
-          'CONFIGID.UPNP.ORG: 0\r\n'
-          '\r\n';
-      _send(InternetAddress(_group), _port, msg);
+    final sockets = <(String?, RawDatagramSocket)>[
+      for (final e in _byIp.entries) (e.key, e.value),
+      if (_any != null) (null, _any!),
+    ];
+    if (sockets.isEmpty) return;
+    for (final (ip, socket) in sockets) {
+      // 每块网卡都发一遍，通告里的 LOCATION 用这块网卡自己的地址。
+      final loc = ip == null ? location : (locationOn?.call(ip) ?? location);
+      for (final nt in _targets) {
+        final msg = 'NOTIFY * HTTP/1.1\r\n'
+            'HOST: $_group:$_port\r\n'
+            '${nts == 'ssdp:alive' ? 'CACHE-CONTROL: max-age=1800\r\n' : ''}'
+            'LOCATION: $loc\r\n'
+            'NT: $nt\r\n'
+            'NTS: $nts\r\n'
+            'SERVER: $server\r\n'
+            'USN: ${_usn(nt)}\r\n'
+            'BOOTID.UPNP.ORG: ${_bootId()}\r\n'
+            'CONFIGID.UPNP.ORG: 0\r\n'
+            '\r\n';
+        _send(socket, InternetAddress(_group), _port, msg);
+      }
     }
   }
 
-  void _send(InternetAddress to, int port, String message) {
-    final socket = _socket;
+  void _send(RawDatagramSocket? socket, InternetAddress to, int port, String message) {
     if (socket == null) return;
     try {
       socket.send(message.codeUnits, to, port);
@@ -183,6 +257,30 @@ final class SsdpResponder {
     }
   }
 }
+
+/// 一条 M-SEARCH 应答。LOCATION 必须是「对端那块网卡」的地址——多网段机器上
+/// 回错地址的表现是「设备看得到、点了没反应」，所以单独拆出来方便测。
+String ssdpSearchResponse({
+  required String st,
+  required String loc,
+  required String usn,
+  required String server,
+  required int bootId,
+}) =>
+    'HTTP/1.1 200 OK\r\n'
+    'CACHE-CONTROL: max-age=1800\r\n'
+    'DATE: ${HttpDate.format(DateTime.now())}\r\n'
+    'EXT:\r\n'
+    'LOCATION: $loc\r\n'
+    'SERVER: $server\r\n'
+    'ST: $st\r\n'
+    'USN: $usn\r\n'
+    'BOOTID.UPNP.ORG: $bootId\r\n'
+    'CONFIGID.UPNP.ORG: 0\r\n'
+    '\r\n';
+
+/// 从 `http://1.2.3.4:5000/dd.xml` 里取端口，用来给别的网卡拼 LOCATION。
+int _portOf(String url) => Uri.tryParse(url)?.port ?? 0;
 
 Map<String, String> _headers(String text) {
   final out = <String, String>{};

@@ -1,7 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:qr/qr.dart';
+
+import 'qr_view.dart';
 
 import '../../app/app_services.dart';
 import '../../l10n/l10n.dart';
@@ -81,7 +82,7 @@ class _RemoteSetupPanelState extends State<RemoteSetupPanel> {
                 height: 280,
                 padding: const EdgeInsets.all(18),
                 decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(Zs.radiusLarge)),
-                child: _ready && url != null ? _QrView(data: url.toString()) : const Center(child: CircularProgressIndicator(color: Zc.accent)),
+                child: _ready && url != null ? QrView(data: url.toString()) : const Center(child: CircularProgressIndicator(color: Zc.accent)),
               ),
               const SizedBox(width: 36),
               Flexible(
@@ -132,41 +133,6 @@ class _Status extends StatelessWidget {
       ),
     );
   }
-}
-
-class _QrView extends StatelessWidget {
-  const _QrView({required this.data});
-
-  final String data;
-
-  @override
-  Widget build(BuildContext context) {
-    final image = QrImage(QrCode.fromData(data: data, errorCorrectLevel: QrErrorCorrectLevel.M));
-    return CustomPaint(painter: _QrPainter(image), size: Size.infinite);
-  }
-}
-
-class _QrPainter extends CustomPainter {
-  _QrPainter(this.image);
-
-  final QrImage image;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final n = image.moduleCount;
-    final cell = size.shortestSide / n;
-    final paint = Paint()
-      ..color = Colors.black
-      ..isAntiAlias = false;
-    for (var r = 0; r < n; r++) {
-      for (var c = 0; c < n; c++) {
-        if (image.isDark(r, c)) canvas.drawRect(Rect.fromLTWH(c * cell, r * cell, cell + 0.5, cell + 0.5), paint);
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(_QrPainter old) => old.image != image;
 }
 
 Future<void> showRemoteSetupDialog(BuildContext context) => showDialog<void>(

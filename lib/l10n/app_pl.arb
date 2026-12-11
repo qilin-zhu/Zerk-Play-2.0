@@ -733,6 +733,8 @@
   "dlnaStopped": "Nie uruchomiono",
   "dlnaNoNetwork": "Nie znaleziono adresu sieci lokalnej",
   "dlnaAddress": "Adres usługi",
+  "dlnaScanTitle": "Zeskanuj, aby połączyć",
+  "dlnaScanHint": "Jeśli telefon nie widzi tego urządzenia, zeskanuj kod, aby uzyskać adres usługi i dodać go ręcznie. Kod QR zawiera adres podany wyżej.",
   "dlnaCastNow": "Przesyłanie w toku",
   "dlnaCastLoading": "Otwieranie…",
   "dlnaCastFailed": "Nie można odtworzyć tego adresu",

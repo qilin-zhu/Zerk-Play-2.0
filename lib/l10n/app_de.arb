@@ -733,6 +733,8 @@
   "dlnaStopped": "Nicht aktiv",
   "dlnaNoNetwork": "Keine lokale Netzwerkadresse gefunden",
   "dlnaAddress": "Dienstadresse",
+  "dlnaScanTitle": "Zum Verbinden scannen",
+  "dlnaScanHint": "Wenn das Telefon dieses Gerät nicht findet, scanne den Code, um die Dienstadresse zu erhalten und sie manuell hinzuzufügen. Der QR-Code enthält die Dienstadresse oben.",
   "dlnaCastNow": "Wird gestreamt",
   "dlnaCastLoading": "Wird geöffnet…",
   "dlnaCastFailed": "Diese Adresse lässt sich nicht abspielen",

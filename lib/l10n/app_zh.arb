@@ -829,6 +829,8 @@
   "dlnaStopped": "未启动",
   "dlnaNoNetwork": "没有找到局域网地址",
   "dlnaAddress": "服务地址",
+  "dlnaScanTitle": "扫码连接",
+  "dlnaScanHint": "手机搜不到设备时，用手机扫这个码拿到服务地址，再手动添加；二维码内容就是上面的服务地址。",
   "dlnaCastNow": "正在投屏",
   "dlnaCastLoading": "正在打开…",
   "dlnaCastFailed": "这个地址放不了",

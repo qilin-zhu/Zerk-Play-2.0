@@ -733,6 +733,8 @@
   "dlnaStopped": "Non démarré",
   "dlnaNoNetwork": "Aucune adresse réseau locale trouvée",
   "dlnaAddress": "Adresse du service",
+  "dlnaScanTitle": "Scanner pour connecter",
+  "dlnaScanHint": "Si le téléphone ne trouve pas cet appareil, scannez ce code pour obtenir l'adresse du service et l'ajouter manuellement. Le QR code contient l'adresse ci-dessus.",
   "dlnaCastNow": "Diffusion en cours",
   "dlnaCastLoading": "Ouverture…",
   "dlnaCastFailed": "Cette adresse ne peut pas être lue",

@@ -117,6 +117,13 @@ final class DlnaRenderer {
   /// 就回哪张网卡的地址——这台机器上常挂着 VPN/虚拟网卡，只挑一个「最像局域网」
   /// 的地址会在多网段机器上直接给出对方连不上的地址。
   List<String> _locals = const [];
+
+  /// SSDP 当前绑定的网卡快照，用来判断「网卡变了要不要重绑」。
+  List<String> _ssdpLocals = const [];
+
+  /// 要监听哪些网卡。SSDP 拿它去「按网卡」加入组播——只绑 0.0.0.0 时系统会把
+  /// 组播加入落到默认网卡（这台机器上是 VPN），手机在 WLAN 喊 M-SEARCH 收不到。
+  List<NetworkInterface> _ifaces = const [];
   Timer? _localsTimer;
 
   // ---- AVTransport 状态 ----
@@ -161,22 +168,33 @@ final class DlnaRenderer {
       return;
     }
     await _multicast.acquire();
-    final ssdp = SsdpResponder(
-      uuid: uuid,
-      location: 'http://$address:$_port/dd.xml',
-      locationFor: _locationFor,
-      server: '${_platformName()}/10.0 UPnP/1.0 Zerk-Play/$modelNumber',
-      log: log,
-    );
+    final ssdp = _newSsdp();
     _ssdp = ssdp;
+    _ssdpLocals = List.of(_locals);
     await ssdp.start();
 
     _watch = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
     status.value = DlnaStatus(running: true, address: 'http://$address:$_port/dd.xml');
   }
 
+  SsdpResponder _newSsdp() => SsdpResponder(
+        uuid: uuid,
+        location: 'http://$_address:$_port/dd.xml',
+        locationFor: _locationFor,
+        // 每块网卡各绑一个 1900 socket：只 join 一次组播时，系统会把加入落到默认
+        // 网卡（这台机器上是 VPN），手机在 WLAN 喊 M-SEARCH 根本收不到。
+        interfaces: _ifaces,
+        localFor: _localFor,
+        locationOn: (ip) => 'http://$ip:$_port/dd.xml',
+        server: '${_platformName()}/10.0 UPnP/1.0 Zerk-Play/$modelNumber',
+        log: log,
+      );
+
   /// 按控制点的来源地址挑一个本机地址。同网段优先，挑不到就用默认的。
   String _locationFor(String? remoteIp) => 'http://${pickLocalFor(_locals, remoteIp, _address)}:$_port/dd.xml';
+
+  /// 同上，但只返回地址本身：SSDP 用它决定「从哪块网卡的 socket 回包」。
+  String? _localFor(String? remoteIp) => pickLocalFor(_locals, remoteIp, _address);
 
   /// dd.xml 里的 URLBase：优先用请求的 Host（它一定是控制点连得上的那条路）。
   String _requestLocation(HttpRequest request) {
@@ -191,16 +209,40 @@ final class DlnaRenderer {
   Future<void> _refreshLocals() async {
     try {
       final list = <String>[];
+      final ifaces = <NetworkInterface>[];
       for (final iface in await NetworkInterface.list(type: InternetAddressType.IPv4)) {
+        var used = false;
         for (final a in iface.addresses) {
           if (a.isLoopback || a.isLinkLocal) continue;
           list.add(a.address);
+          used = true;
         }
+        if (used) ifaces.add(iface);
       }
-      if (list.isNotEmpty) _locals = list;
+      if (list.isEmpty) return;
+      final changed = !listEquals(list, _locals);
+      _locals = list;
+      _ifaces = ifaces;
+      // 网卡变了（插网线、Wi-Fi 换了网段、VPN 起来/断开）就得重新按网卡绑 1900，
+      // 否则新网卡那边的控制点永远搜不到。
+      if (changed && _ssdp != null && _ssdp!.running && !listEquals(list, _ssdpLocals)) {
+        await _restartSsdp();
+      }
     } on Object catch (e) {
       log('读取本机地址失败：$e');
     }
+  }
+
+  /// 按当前网卡重建 SSDP 监听（先喊 byebye 再重新上线）。
+  Future<void> _restartSsdp() async {
+    final old = _ssdp;
+    _ssdp = null;
+    await old?.stop();
+    final ssdp = _newSsdp();
+    _ssdp = ssdp;
+    _ssdpLocals = List.of(_locals);
+    log('网卡变化，SSDP 重新绑定：${_locals.join('、')}');
+    await ssdp.start();
   }
 
   Future<HttpServer> _bindHttp() async {

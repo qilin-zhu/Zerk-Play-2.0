@@ -30,6 +30,7 @@ import '../focus/tv_focusable.dart';
 import '../theme/tokens.dart';
 import '../widgets/common.dart';
 import '../widgets/exit_app.dart';
+import '../widgets/qr_view.dart';
 import '../widgets/media_row.dart';
 import '../widgets/remote_setup_panel.dart';
 import '../widgets/setting_rows.dart';
@@ -262,9 +263,39 @@ class _SettingsPageState extends State<SettingsPage> {
               hint: l10n.dlnaDeviceNameHint,
               onChanged: (v) => services.updateSettings(app.copyWith(dlnaDeviceName: v)),
             ),
+            // 状态与「扫码拿地址」是同一个设置项的内容：手机搜不到设备时，
+            // 直接把这段地址抄进去就行，所以并排显示、不再单开一张卡片。
             ValueListenableBuilder<DlnaStatus>(
               valueListenable: services.dlna.status,
-              builder: (context, status, _) => _intro(_dlnaStatus(status, l10n)),
+              builder: (context, status, _) => Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _intro(_dlnaStatus(status, l10n)),
+                  if (status.running && status.address != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 24),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          QrView(data: status.address!, size: 124),
+                          const SizedBox(width: 28),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(l10n.dlnaScanTitle, style: Zt.label),
+                                const SizedBox(height: 8),
+                                Text(l10n.dlnaScanHint, style: Zt.body),
+                                const SizedBox(height: 10),
+                                SelectableText(status.address!, style: Zt.meta.copyWith(color: Zc.accentSoft)),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
             ),
           ],
         ];
