@@ -446,6 +446,7 @@ final class DlnaRenderer {
         final uri = (xmlText(body, 'CurrentURI') ?? '').trim();
         final meta = xmlText(body, 'CurrentURIMetaData') ?? '';
         if (uri.isEmpty) return (UpnpError.invalidArgs, null);
+        log('[avt] SetAVTransportURI ← $uri');
         final sameAsPlaying = uri == _uri && output.active;
         _uri = uri;
         _metadata = meta;
@@ -464,6 +465,7 @@ final class DlnaRenderer {
       case 'Play':
         final uri = _uri;
         if (uri == null) return (UpnpError.transitionNotAvailable, null);
+        log('[avt] Play（active=${output.active}，starting=$_starting）');
         // 正在起播：重复的 Play 直接吞掉，不然会重建播放器。
         if (_starting) return (0, const {});
         // 暂停中再按播放只能「续播」。这里如果重新起播，就等于新建一个播放器

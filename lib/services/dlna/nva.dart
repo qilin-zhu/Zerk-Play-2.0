@@ -17,15 +17,14 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import '../bili/bili_api.dart';
 import 'description.dart';
 import 'nva_player.dart';
 import 'nva_frames.dart';
-import 'xml.dart' show xmlEscape;
 
 export 'nva_frames.dart';
 
@@ -55,7 +54,6 @@ final class NvaReceiver {
     required this.cast,
     required this.uuid,
     this.port = nvaPort,
-    this.friendlyName = '我的小电视',
     BiliApi? api,
     this.log = _noop,
   }) : api = api ?? BiliApi(log: log);
@@ -67,10 +65,6 @@ final class NvaReceiver {
   final String uuid;
 
   final int port;
-
-  /// 设备描述里的名字。所有 SSDP 目标共用这一份描述，所以它同时是 DLNA 列表
-  /// 和 B站投屏列表里显示的名字——跟随设置里的设备名，B站的识别不靠它。
-  final String friendlyName;
 
   /// DLNA 接收端的 HTTP 端口。起来以后由 [DlnaService] 填进来，描述里标准三个
   /// 服务要靠它指回真正处理 SOAP 的那一侧。为 0 表示还没起来（描述里就不报）。
@@ -102,9 +96,11 @@ final class NvaReceiver {
 
   bool get playing => _status == 'PLAYING' || _status == 'PAUSED';
 
-  /// `XY` + sha256(uuid) 前 35 位大写，和真机一致的 UDN。
-  String get identity =>
-      'XY${sha256.convert(utf8.encode(uuid)).toString().toUpperCase().substring(0, 35)}';
+  /// 设备身份（UDN / USN / NVA 握手 UUID 三处共用这一个值）。
+  ///
+  /// 曾猜真机的 `XY…` 格式是门槛；Macast 用标准 uuid4 也全链路通过，而 DLNA
+  /// 控制点普遍要求 UDN 是合法 UUID——所以直接用装好时生成的那个。
+  String get identity => uuid;
 
   /// 实际监听端口。测试里用 0 让系统分配，正式跑就是 9958。
   int get boundPort => _boundPort ?? port;
@@ -171,32 +167,56 @@ final class NvaReceiver {
 
   void _onData(_NvaClient client, List<int> chunk) {
     client.buf = Uint8List.fromList([...client.buf, ...chunk]);
-    if (client.buf.length > 65536 && !client.ready) {
-      unawaited(_drop(client));
-      return;
-    }
     if (client.ready) {
       _feed(client, client.buf);
       client.buf = Uint8List(0);
       return;
     }
     final split = _findHeaderEnd(client.buf);
-    if (split < 0) return;
+    if (split < 0) {
+      // 还没等到完整请求头：给握手留 64K 余量，超了就是对端在乱发。
+      if (client.buf.length > 65536) unawaited(_drop(client));
+      return;
+    }
     final head = utf8
         .decode(client.buf.sublist(0, split), allowMalformed: true)
         .split('\r\n');
-    final rest = client.buf.sublist(split + 4);
-    client.buf = Uint8List(0);
     final first = head.isEmpty ? '' : head.first;
     final parts = first.split(' ');
     final method = parts.isEmpty ? '' : parts.first;
     if (method == 'SETUP' || method == 'RESTORE' || method == 'STARTRESTORE') {
+      final rest = client.buf.sublist(split + 4);
+      client.buf = Uint8List(0);
       _handshake(client, parts, head, rest);
-    } else {
-      unawaited(
-        _serveHttp(client, method, parts.length > 1 ? parts[1] : '/', head),
-      );
+      return;
     }
+    // 普通 HTTP：POST 的 SOAP 体经常超过一个 TCP 段，攒齐了再一次处理，
+    // 截半截的 XML 会让控制点拿到 500 还不知道为什么。Content-Length 和
+    // chunked 两种都要支持（有些控制点不报长度直接分块发）。
+    final headers = _headers(head);
+    final chunked =
+        (headers['transfer-encoding'] ?? '').toLowerCase().contains('chunked');
+    final cl = int.tryParse(headers['content-length'] ?? '') ?? 0;
+    Uint8List body;
+    if (chunked) {
+      final decoded = _decodeChunked(client.buf.sublist(split + 4));
+      if (decoded == null) {
+        if (client.buf.length > (1 << 20)) unawaited(_drop(client));
+        return;
+      }
+      body = decoded;
+    } else {
+      final total = split + 4 + cl;
+      if (client.buf.length < total) {
+        if (client.buf.length > (1 << 20)) unawaited(_drop(client));
+        return;
+      }
+      body = client.buf.sublist(split + 4, total);
+    }
+    client.buf = Uint8List(0);
+    unawaited(
+      _serveHttp(client, method, parts.length > 1 ? parts[1] : '/', head, body),
+    );
   }
 
   void _handshake(
@@ -580,16 +600,48 @@ final class NvaReceiver {
     String method,
     String target,
     List<String> head,
+    Uint8List body,
   ) async {
+    // 有的控制点把完整 URL 写进请求行（代理风格），剥掉 scheme/host 只留路径。
+    var path = target;
+    if (path.startsWith('http://') || path.startsWith('https://')) {
+      final u = Uri.tryParse(path);
+      path = u == null ? '/' : '${u.path}${u.query.isEmpty ? '' : '?${u.query}'}';
+    }
     final headers = _headers(head);
     final host = (headers['host'] ?? '127.0.0.1').split(':').first;
-    String body;
+
+    // 标准 DLNA 的请求**代理**给渲染器：描述里的 controlURL 是相对路径（Macast
+    // 也是这么做的），无论控制点拿 URLBase 还是描述地址当 base 都会落到 9958，
+    // 由这里转发到 49152——避免「绝对地址 + 某些栈盲目拼 base」产生垃圾 URL。
+    final isLocal = path.contains('description.xml') ||
+        path.contains('device.xml') ||
+        path == '/dd.xml' ||
+        path == '/' ||
+        path.contains('NirvanaControl');
+    if (!isLocal) {
+      final ok =
+          dlnaPort > 0 && await _proxyToDlna(client, method, path, head, body);
+      if (ok) {
+        // 应答已写回，连接按 close 处理——残料绝不能被当成下一个请求再解析一遍。
+        unawaited(_drop(client));
+        return;
+      }
+      _httpReply(client, 404, 'text/plain', 'not found');
+      unawaited(_drop(client));
+      return;
+    }
+
+    String bodyOut;
     var type = 'text/xml; charset=utf-8';
-    if (target.contains('description.xml') || target.contains('device.xml')) {
-      body = _descriptionXml(host);
-    } else if (target.contains('NirvanaControl.xml')) {
-      body = _scpdXml();
-    } else if (target.contains('NirvanaControl/action') && method == 'POST') {
+    if (path.contains('description.xml') ||
+        path.contains('device.xml') ||
+        path == '/dd.xml' ||
+        path == '/') {
+      bodyOut = _descriptionXml(host);
+    } else if (path.contains('NirvanaControl.xml')) {
+      bodyOut = _scpdXml();
+    } else if (path.contains('NirvanaControl/action') && method == 'POST') {
       final action = (headers['soapaction'] ?? '')
           .split('#')
           .last
@@ -598,40 +650,107 @@ final class NvaReceiver {
       log(
         '[soap] 收到 SOAP 动作 ${action.isEmpty ? 'unknown' : action}（来自 ${client.addr}）',
       );
-      body = _soap(action);
+      bodyOut = _soap(action);
     } else {
-      body = 'not found';
-      type = 'text/plain';
+      _httpReply(client, 404, 'text/plain', 'not found');
+      unawaited(_drop(client));
+      return;
     }
+    _httpReply(client, 200, type, bodyOut);
+    unawaited(_drop(client));
+  }
+
+  void _httpReply(_NvaClient client, int code, String type, String body) {
     final raw = utf8.encode(body);
     client.write(
       utf8.encode(
-        'HTTP/1.1 200 OK\r\nContent-Type: $type\r\n'
-        'Content-Length: ${raw.length}\r\nConnection: close\r\n\r\n',
+        'HTTP/1.1 $code ${code == 200 ? 'OK' : 'Not Found'}\r\n'
+        'Content-Type: $type\r\n'
+        'Content-Length: ${raw.length}\r\n'
+        'Connection: close\r\n\r\n',
       ),
     );
     client.write(raw);
-    unawaited(_drop(client));
+  }
+
+  /// 把 9958 上收到的标准 DLNA 请求转发给渲染器（127.0.0.1:[dlnaPort]），
+  /// 响应原样写回。返回 false 表示没转发成功（调用方自己回 404）。
+  Future<bool> _proxyToDlna(
+    _NvaClient client,
+    String method,
+    String path,
+    List<String> head,
+    Uint8List body,
+  ) async {
+    final hc = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    try {
+      final req = await hc.open(
+        method,
+        InternetAddress.loopbackIPv4.address,
+        dlnaPort,
+        path,
+      );
+      for (final line in head.skip(1)) {
+        final i = line.indexOf(':');
+        if (i <= 0) continue;
+        final name = line.substring(0, i).trim();
+        final value = line.substring(i + 1).trim();
+        final lower = name.toLowerCase();
+        // Host 换成回环目标；逐跳头交给 Dart 自己定。
+        if (lower == 'host' ||
+            lower == 'content-length' ||
+            lower == 'connection' ||
+            lower == 'transfer-encoding' ||
+            lower == 'accept-encoding') {
+          continue;
+        }
+        req.headers.add(name, value);
+      }
+      if (body.isNotEmpty) {
+        req.headers.set(HttpHeaders.contentLengthHeader, body.length);
+        req.add(body);
+      }
+      final res = await req.close();
+      final data = await _readAll(res);
+      final type =
+          res.headers.contentType?.toString() ?? 'text/xml; charset="utf-8"';
+      client.write(
+        utf8.encode(
+          'HTTP/1.1 ${res.statusCode} ${res.reasonPhrase}\r\n'
+          'Content-Type: $type\r\n'
+          'Content-Length: ${data.length}\r\n'
+          'Connection: close\r\n\r\n',
+        ),
+      );
+      if (data.isNotEmpty) client.write(data);
+      log('[nva] ${method.toUpperCase()} $path → 渲染器 ${res.statusCode}');
+      return true;
+    } on Object catch (e) {
+      log('[nva] 代理 DLNA 请求失败（$method $path）：$e');
+      return false;
+    } finally {
+      hc.close(force: true);
+    }
   }
 
   String _descriptionXml(String host) {
     final nvaBase = 'http://$host:$boundPort';
-    final dlnaBase = dlnaPort > 0 ? 'http://$host:$dlnaPort' : null;
+    // 标准三服务**全用相对路径**（生效与否取决于 dlnaPort 是否已就绪，没就绪
+    // 就不报——控制点拿到 404 总好过拿到一个连不上的地址）。base 是 9958，
+    // 请求会先落在这里，再被 _proxyToDlna 转给渲染器。
     final services = [
-      // 标准三服务：用**绝对地址**指回 DLNA 端口。这份描述被所有 SSDP 目标共用，
-      // 电视 / Windows「播放到设备」读到的也是它，相对路径会拼到 9958 上而 404。
-      if (dlnaBase != null)
+      if (dlnaPort > 0)
         for (final s in _dlnaServices)
           '<service><serviceType>${s.$2}</serviceType>'
               '<serviceId>urn:upnp-org:serviceId:${s.$1}</serviceId>'
-              '<controlURL>$dlnaBase${s.$3}</controlURL>'
-              '<eventSubURL>$dlnaBase${s.$4}</eventSubURL>'
-              '<SCPDURL>$dlnaBase${s.$5}</SCPDURL></service>',
+              '<controlURL>${s.$3}</controlURL>'
+              '<eventSubURL>${s.$4}</eventSubURL>'
+              '<SCPDURL>${s.$5}</SCPDURL></service>',
       '<service><serviceType>$nvaService</serviceType>'
           '<serviceId>urn:app-bilibili-com:serviceId:NirvanaControl</serviceId>'
-          '<controlURL>$nvaBase/NirvanaControl/action</controlURL>'
-          '<eventSubURL>$nvaBase/NirvanaControl/event</eventSubURL>'
-          '<SCPDURL>$nvaBase/dlna/NirvanaControl.xml</SCPDURL></service>',
+          '<controlURL>/NirvanaControl/action</controlURL>'
+          '<eventSubURL>/NirvanaControl/event</eventSubURL>'
+          '<SCPDURL>/dlna/NirvanaControl.xml</SCPDURL></service>',
     ].join();
     return '<?xml version="1.0"?>'
         '<root xmlns="urn:schemas-upnp-org:device-1-0"'
@@ -639,7 +758,9 @@ final class NvaReceiver {
         '<specVersion><major>1</major><minor>0</minor></specVersion>'
         '<URLBase>$nvaBase</URLBase>'
         '<device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>'
-        '<friendlyName>${xmlEscape(friendlyName)}</friendlyName>'
+        // B站 App 按 friendlyName 识别小电视（Macast 真机插件也是写死的这个值），
+        // 改成别的名字手机就只当它是普通 DLNA 设备——这个名字不能自定义。
+        '<friendlyName>我的小电视</friendlyName>'
         '<manufacturer>Bilibili Inc.</manufacturer>'
         '<manufacturerURL>https://bilibili.com/</manufacturerURL>'
         '<modelName>MobileTV NVA compatibility</modelName>'
@@ -727,6 +848,44 @@ final class _NvaClient {
       // 对端已经走了，下一次 recv 会触发 onDone。
     }
   }
+}
+
+/// 解码 chunked 请求体。没攒到终止块返回 null（调用方继续等）；
+/// 格式非法也返回 null 外交由调用方超量丢弃。
+Uint8List? _decodeChunked(Uint8List data) {
+  final out = BytesBuilder();
+  var i = 0;
+  while (true) {
+    final lineEnd = _indexOfCrlf(data, i);
+    if (lineEnd < 0) return null;
+    final line = String.fromCharCodes(data.sublist(i, lineEnd));
+    final semi = line.indexOf(';');
+    final sizeHex = (semi < 0 ? line : line.substring(0, semi)).trim();
+    final size = int.tryParse(sizeHex, radix: 16);
+    if (size == null || size < 0) return null;
+    i = lineEnd + 2;
+    if (size == 0) return out.takeBytes();
+    if (i + size > data.length) return null;
+    out.add(data.sublist(i, i + size));
+    i += size;
+    if (i + 2 > data.length) return null;
+    i += 2; // 块数据后的 CRLF
+  }
+}
+
+int _indexOfCrlf(Uint8List data, int from) {
+  for (var i = from; i + 1 < data.length; i++) {
+    if (data[i] == 13 && data[i + 1] == 10) return i;
+  }
+  return -1;
+}
+
+Future<Uint8List> _readAll(HttpClientResponse res) async {
+  final out = BytesBuilder();
+  await for (final chunk in res) {
+    out.add(chunk);
+  }
+  return out.takeBytes();
 }
 
 int _findHeaderEnd(Uint8List buf) {

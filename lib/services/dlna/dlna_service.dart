@@ -71,8 +71,6 @@ final class DlnaService {
       final nva = NvaReceiver(
         cast: cast,
         uuid: stored.replaceFirst('uuid:', ''),
-        // 所有 SSDP 目标共用这一份描述，DLNA 和 B站列表里的名字都跟随设置。
-        friendlyName: resolved,
         log: _log,
       );
       final nvaOk = await nva.start();
@@ -80,9 +78,9 @@ final class DlnaService {
       if (!nvaOk) unawaited(nva.stop());
 
       final renderer = DlnaRenderer(
-        // 有 NVA 时用它的 identity 当 UDN：description.xml 里的 UDN 必须和
-        // SSDP 应答的 USN 对得上，手机才认这台「我的小电视」。
-        uuid: nvaOk ? 'uuid:${nva.identity}' : stored,
+        // NVA 的 identity 就是这个 uuid：description.xml 的 UDN 与 SSDP 的 USN
+        // 天然一致，而且 DLNA 控制点普遍要求 UDN 是合法 UUID（XY… 会被挑刺）。
+        uuid: stored,
         deviceName: resolved,
         modelNumber: AppLog.appVersion.split('+').first,
         output: cast,
