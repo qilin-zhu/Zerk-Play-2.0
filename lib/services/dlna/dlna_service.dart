@@ -70,7 +70,7 @@ final class DlnaService {
       renderer.status.addListener(_pipStatus);
       await renderer.start();
       status.value = renderer.status.value;
-      _log('[dlna] 设备「$resolved」${renderer.status.value.running ? '已上线' : '启动失败'}');
+      _log('设备「$resolved」${renderer.status.value.running ? '已上线' : '启动失败'}');
     } finally {
       _applying = false;
     }
@@ -114,7 +114,7 @@ final class DlnaService {
       }
       final nav = DoubleBack.navigator?.currentState;
       if (nav == null) {
-        _log('[dlna] 还没有 Navigator，投屏画面无法显示');
+        _log('还没有 Navigator，投屏画面无法显示');
         return;
       }
       final source = _cast?.now.value?.source ?? '';

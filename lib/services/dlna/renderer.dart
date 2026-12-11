@@ -113,6 +113,12 @@ final class DlnaRenderer {
   String? _address;
   int _port = 0;
 
+  /// 本机所有可用的 IPv4（不含回环/链路本地）。控制点从哪张网卡来，LOCATION
+  /// 就回哪张网卡的地址——这台机器上常挂着 VPN/虚拟网卡，只挑一个「最像局域网」
+  /// 的地址会在多网段机器上直接给出对方连不上的地址。
+  List<String> _locals = const [];
+  Timer? _localsTimer;
+
   // ---- AVTransport 状态 ----
   String? _uri;
   String _metadata = '';
@@ -141,6 +147,8 @@ final class DlnaRenderer {
       return;
     }
     _address = address;
+    await _refreshLocals();
+    _localsTimer = Timer.periodic(const Duration(seconds: 60), (_) => unawaited(_refreshLocals()));
     final http = await _bindHttp();
     _http = http;
     _port = http.port;
@@ -156,6 +164,7 @@ final class DlnaRenderer {
     final ssdp = SsdpResponder(
       uuid: uuid,
       location: 'http://$address:$_port/dd.xml',
+      locationFor: _locationFor,
       server: '${_platformName()}/10.0 UPnP/1.0 Zerk-Play/$modelNumber',
       log: log,
     );
@@ -164,6 +173,34 @@ final class DlnaRenderer {
 
     _watch = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
     status.value = DlnaStatus(running: true, address: 'http://$address:$_port/dd.xml');
+  }
+
+  /// 按控制点的来源地址挑一个本机地址。同网段优先，挑不到就用默认的。
+  String _locationFor(String? remoteIp) => 'http://${pickLocalFor(_locals, remoteIp, _address)}:$_port/dd.xml';
+
+  /// dd.xml 里的 URLBase：优先用请求的 Host（它一定是控制点连得上的那条路）。
+  String _requestLocation(HttpRequest request) {
+    final host = request.headers.value(HttpHeaders.hostHeader);
+    final fallback = 'http://$_address:$_port/dd.xml';
+    if (host == null || host.isEmpty) return fallback;
+    // Host 可能是 IPv6 字面量（[::1]:80），投屏用不上，直接退回。
+    if (host.startsWith('[')) return fallback;
+    return 'http://$host/dd.xml';
+  }
+
+  Future<void> _refreshLocals() async {
+    try {
+      final list = <String>[];
+      for (final iface in await NetworkInterface.list(type: InternetAddressType.IPv4)) {
+        for (final a in iface.addresses) {
+          if (a.isLoopback || a.isLinkLocal) continue;
+          list.add(a.address);
+        }
+      }
+      if (list.isNotEmpty) _locals = list;
+    } on Object catch (e) {
+      log('读取本机地址失败：$e');
+    }
   }
 
   Future<HttpServer> _bindHttp() async {
@@ -185,6 +222,8 @@ final class DlnaRenderer {
     _http = null;
     _watch?.cancel();
     _watch = null;
+    _localsTimer?.cancel();
+    _localsTimer = null;
     await _ssdp?.stop();
     _ssdp = null;
     await _multicast.release();
@@ -279,7 +318,9 @@ final class DlnaRenderer {
           uuid: uuid,
           friendlyName: deviceName,
           modelNumber: modelNumber,
-          location: 'http://$_address:$_port/dd.xml',
+          // 用请求自己的 Host 拼 URLBase：控制点从哪条链路来，服务地址就得是
+          // 哪条链路。取不到（HTTP/1.0 没 Host）才退回默认地址。
+          location: _requestLocation(request),
         ),
       DlnaPaths.avtDesc => avTransportScpd(),
       DlnaPaths.rcsDesc => renderingControlScpd(),
@@ -668,7 +709,9 @@ String _platformName() {
 /// 虚拟网卡（VMware、WSL、Hyper-V…）往后排，否则 LOCATION 会给一个控制点
 /// 根本连不上的地址。
 Future<String?> lanAddress() async {
-  const virtual = ['vethernet', 'virtualbox', 'vmware', 'wsl', 'hyper-v', 'loopback', 'docker', 'tailscale', 'zerotier', 'tun', 'tap', 'rmnet'];
+  // 'vpn' / 'et_' / 'radmin' 是这台机器上真实踩到的：VPN 客户端会挂一块
+  // 192.168.x 的虚拟网卡，评分和其他网卡一样高，默认地址就被它抢走了。
+  const virtual = ['vethernet', 'virtualbox', 'vmware', 'wsl', 'hyper-v', 'loopback', 'docker', 'tailscale', 'zerotier', 'tun', 'tap', 'rmnet', 'vpn', 'et_', 'radmin'];
   int score(NetworkInterface iface, InternetAddress a) {
     final name = iface.name.toLowerCase();
     if (a.isLoopback || a.isLinkLocal) return -1;
@@ -685,6 +728,24 @@ Future<String?> lanAddress() async {
       for (final a in iface.addresses) (score(iface, a), a.address),
   ]..sort((x, y) => y.$1.compareTo(x.$1));
   return candidates.where((c) => c.$1 > 0).map((c) => c.$2).firstOrNull;
+}
+
+/// 从 [locals] 里挑一个和控制点 [remoteIp] 同网段（前三段相同）的地址。
+///
+/// 家庭网络基本都是 /24，所以按前三段比较够用；挑不到就退回 [fallback]。
+/// 这条规则是必需的：机器上只要有一块 VPN / 虚拟网卡，只挑「最像局域网」的那个
+/// 地址就会把一半的局域网控制点指向一个它们根本连不上的地址。
+String pickLocalFor(List<String> locals, String? remoteIp, String? fallback) {
+  final remote = remoteIp?.split('.');
+  if (remote != null && remote.length == 4) {
+    for (final local in locals) {
+      final parts = local.split('.');
+      if (parts.length != 4) continue;
+      if (parts[0] == remote[0] && parts[1] == remote[1] && parts[2] == remote[2]) return local;
+    }
+  }
+  if (fallback != null && fallback.isNotEmpty) return fallback;
+  return locals.isEmpty ? '127.0.0.1' : locals.first;
 }
 
 void _noop(String message) {}

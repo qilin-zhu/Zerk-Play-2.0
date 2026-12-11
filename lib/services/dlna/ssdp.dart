@@ -21,13 +21,21 @@ final class SsdpResponder {
     required this.uuid,
     required this.location,
     required this.server,
+    this.locationFor,
     this.log = _noop,
   });
 
   final String uuid;
 
-  /// 设备描述地址（`http://<lan-ip>:<port>/dd.xml`）。
+  /// 设备描述地址（`http://<lan-ip>:<port>/dd.xml`）。通告（NOTIFY）用它。
   final String location;
+
+  /// 应答 M-SEARCH 时按控制点的来源地址重算 LOCATION。
+  ///
+  /// 多网段的机器（挂着 VPN、虚拟网卡）上，一个固定地址只能覆盖其中一部分
+  /// 控制点：发给另一张网卡那边的手机，它会去连一个自己路由不到的地址，
+  /// 表现就是「列表里看得到、点了没反应」。
+  final String Function(String? remoteIp)? locationFor;
 
   /// `SERVER` 头，控制点只用来显示，不影响功能。
   final String server;
@@ -118,12 +126,13 @@ final class SsdpResponder {
     if (!wantAll && !_targets.contains(st)) return;
     // 自己发的通告也会被自己收到（有些系统上），这里靠 MAN 头已经把非 M-SEARCH 挡掉了。
     final reply = wantAll ? _targets : [st];
+    final loc = locationFor?.call(dg.address.address) ?? location;
     for (final target in reply) {
-      _send(dg.address, dg.port, _searchResponse(target));
+      _send(dg.address, dg.port, _searchResponse(target, loc));
     }
   }
 
-  String _searchResponse(String st) => 'HTTP/1.1 200 OK\r\n'
+  String _searchResponse(String st, String loc) => 'HTTP/1.1 200 OK\r\n'
       'CACHE-CONTROL: max-age=1800\r\n'
       'DATE: ${HttpDate.format(DateTime.now())}\r\n'
       'EXT:\r\n'

@@ -115,6 +115,26 @@ void main() {
     });
   });
 
+  group('地址选择', () {
+    const locals = ['192.168.36.33', '192.168.10.116', '100.115.119.38'];
+
+    test('控制点来自哪个网段就回哪个网段的地址', () {
+      // 这台机器上真实踩到的情形：VPN 网卡排在前面，但手机在 192.168.10 网段。
+      expect(pickLocalFor(locals, '192.168.10.5', '192.168.36.33'), '192.168.10.116');
+      expect(pickLocalFor(locals, '192.168.36.9', '192.168.10.116'), '192.168.36.33');
+    });
+
+    test('对不上网段就退回默认地址', () {
+      expect(pickLocalFor(locals, '10.0.0.8', '192.168.10.116'), '192.168.10.116');
+      expect(pickLocalFor(locals, null, '192.168.10.116'), '192.168.10.116');
+    });
+
+    test('没有默认地址时用第一个本机地址，都没有就回环', () {
+      expect(pickLocalFor(locals, '10.0.0.8', null), '192.168.36.33');
+      expect(pickLocalFor(const [], '10.0.0.8', null), '127.0.0.1');
+    });
+  });
+
   group('设备描述', () {
     test('设备描述里三份服务与 URLBase 都在', () {
       final xml = buildDeviceDescription(
