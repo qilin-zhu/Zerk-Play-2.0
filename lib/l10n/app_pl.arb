@@ -722,5 +722,22 @@
   "voiceSimCrossFailed": "„{server}” nie odpowiedział: {error}",
   "voiceSimCrossBlind": "„{name}” jest na „{server}”; najpierw przełącz serwer, aby odtworzyć",
   "voiceSimCrossSearching": "Wyszukiwanie na „{server}”…",
-  "voiceSimRemoteResults": "Na tym serwerze (numeracja głosowa)"
+  "voiceSimRemoteResults": "Na tym serwerze (numeracja głosowa)",
+  "sectionDlna": "Odbiornik Cast",
+  "dlnaIntro": "Telefony i telewizory w tej samej sieci mogą tu przesyłać obraz. Przyjmowany jest tylko adres, bez transkodowania — odtwarzanie zależy od tego, co to urządzenie potrafi zdekodować.",
+  "dlnaEnabled": "Zezwól na przesyłanie na to urządzenie",
+  "dlnaEnabledHint": "Po włączeniu to urządzenie pojawi się na liście przesyłania w telefonie",
+  "dlnaDeviceName": "Nazwa urządzenia",
+  "dlnaDeviceNameHint": "Nazwa widoczna na liście przesyłania; puste = „hostname · Zerk Play”",
+  "dlnaRunning": "Odbieranie",
+  "dlnaStopped": "Nie uruchomiono",
+  "dlnaNoNetwork": "Nie znaleziono adresu sieci lokalnej",
+  "dlnaAddress": "Adres usługi",
+  "dlnaCastNow": "Przesyłanie w toku",
+  "dlnaCastLoading": "Otwieranie…",
+  "dlnaCastFailed": "Nie można odtworzyć tego adresu",
+  "dlnaCastUntitled": "Nieznana zawartość",
+  "dlnaCastFrom": "Od {source}",
+  "dlnaCastSourceUnknown": "Przesyłanie z sieci",
+  "dlnaCastBackHint": "Wstecz kończy przesyłanie"
 }

@@ -68,7 +68,8 @@ final class _MpvTrailerPlayer extends TrailerPlayer {
 
   static (int, int) _pixels(Size s) {
     if (s.isEmpty) return (1280, 720);
-    final scale = [1.0, 1280 / s.width, 720 / s.height].reduce((a, b) => a < b ? a : b);
+    // 上限 1080p：小窗（预告片）算出来仍是 1.0 倍，只有全屏投屏才会走到缩放。
+    final scale = [1.0, 1920 / s.width, 1080 / s.height].reduce((a, b) => a < b ? a : b);
     return ((s.width * scale).round(), (s.height * scale).round());
   }
 

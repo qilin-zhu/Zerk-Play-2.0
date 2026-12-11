@@ -818,5 +818,22 @@
   "voiceSimCrossFailed": "「{server}」查询失败：{error}",
   "voiceSimCrossBlind": "「{name}」在「{server}」上，要先切换服务才能播放",
   "voiceSimCrossSearching": "正在从「{server}」搜索…",
-  "voiceSimRemoteResults": "该服务的结果（按语音编号）"
+  "voiceSimRemoteResults": "该服务的结果（按语音编号）",
+  "sectionDlna": "投屏接收",
+  "dlnaIntro": "同一局域网里的手机、电视可以投到这里播放。只接收地址、不做转码，能不能放取决于本机的解码能力。",
+  "dlnaEnabled": "允许投屏到本机",
+  "dlnaEnabledHint": "打开后，手机上的「投屏 / 播放到设备」列表里会看到这台设备",
+  "dlnaDeviceName": "设备名称",
+  "dlnaDeviceNameHint": "手机列表里显示的名字，留空用「主机名 · Zerk Play」",
+  "dlnaRunning": "正在接收投屏",
+  "dlnaStopped": "未启动",
+  "dlnaNoNetwork": "没有找到局域网地址",
+  "dlnaAddress": "服务地址",
+  "dlnaCastNow": "正在投屏",
+  "dlnaCastLoading": "正在打开…",
+  "dlnaCastFailed": "这个地址放不了",
+  "dlnaCastUntitled": "未知内容",
+  "dlnaCastFrom": "来自 {source}",
+  "dlnaCastSourceUnknown": "局域网投屏",
+  "dlnaCastBackHint": "按返回键结束投屏"
 }

@@ -1707,5 +1707,29 @@
   "@voiceSimCrossEmpty": {"placeholders": {"server": {"type": "String"}, "query": {"type": "String"}}},
   "@voiceSimCrossFailed": {"placeholders": {"server": {"type": "String"}, "error": {"type": "String"}}},
   "@voiceSimCrossBlind": {"placeholders": {"name": {"type": "String"}, "server": {"type": "String"}}},
-  "@voiceSimCrossSearching": {"placeholders": {"server": {"type": "String"}}}
+  "@voiceSimCrossSearching": {"placeholders": {"server": {"type": "String"}}},
+  "sectionDlna": "Cast receiver",
+  "dlnaIntro": "Phones and TVs on the same network can cast here. Only the address is accepted and played as-is — no transcoding, so whether it plays depends on what this device can decode.",
+  "dlnaEnabled": "Allow casting to this device",
+  "dlnaEnabledHint": "Once on, this device shows up in the phone's cast list",
+  "dlnaDeviceName": "Device name",
+  "dlnaDeviceNameHint": "The name shown in the cast list; leave empty to use \"hostname · Zerk Play\"",
+  "dlnaRunning": "Receiving cast",
+  "dlnaStopped": "Not running",
+  "dlnaNoNetwork": "No local network address found",
+  "dlnaAddress": "Service address",
+  "dlnaCastNow": "Casting now",
+  "dlnaCastLoading": "Opening…",
+  "dlnaCastFailed": "This address cannot be played",
+  "dlnaCastUntitled": "Unknown content",
+  "dlnaCastFrom": "From {source}",
+  "@dlnaCastFrom": {
+    "placeholders": {
+      "source": {
+        "type": "String"
+      }
+    }
+  },
+  "dlnaCastSourceUnknown": "Cast from the network",
+  "dlnaCastBackHint": "Back ends casting"
 }

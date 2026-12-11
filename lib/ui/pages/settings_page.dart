@@ -21,6 +21,7 @@ import '../../playback/player_settings.dart';
 import '../../playback/subtitle_style.dart';
 import '../../playback/trailer/trailer_player.dart';
 import '../../playback/transcode_quality.dart';
+import '../../services/dlna/renderer.dart';
 import '../../services/updater/updater.dart';
 import '../core/navigation.dart';
 import '../core/ui_sounds.dart';
@@ -42,6 +43,7 @@ import 'voice_sim_page.dart';
 
 enum _Section {
   playback(Icons.play_circle_outline_rounded),
+  cast(Icons.cast_connected_rounded),
   picture(Icons.hd_outlined),
   audio(Icons.graphic_eq_rounded),
   subtitles(Icons.subtitles_outlined),
@@ -62,6 +64,7 @@ enum _Section {
 
   String label(L10n l10n) => switch (this) {
         playback => l10n.sectionPlayback,
+        cast => l10n.sectionDlna,
         picture => l10n.settingsGroupPicture,
         audio => l10n.audio,
         subtitles => l10n.subtitles,
@@ -192,6 +195,14 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  String _dlnaStatus(DlnaStatus s, L10n l10n) {
+    if (!s.running) {
+      final why = s.error == 'no network' ? l10n.dlnaNoNetwork : s.error;
+      return why == null ? l10n.dlnaStopped : '${l10n.dlnaStopped} · $why';
+    }
+    return '${l10n.dlnaRunning} · ${l10n.dlnaAddress} ${s.address ?? ''}';
+  }
+
   Widget _intro(String text) => Padding(padding: const EdgeInsets.only(bottom: 20), child: Text(text, style: Zt.body));
 
   List<Widget> _items(_Section section, PlayerSettings p) {
@@ -234,6 +245,28 @@ class _SettingsPageState extends State<SettingsPage> {
             options: {for (final s in const [5, 10, 15, 20, 30, 45, 60, 90, 120]) s: l10n.secondsCount(s)},
             onChanged: (v) => _savePlayer(p.copyWith(seekBackSeconds: v)),
           ),
+        ];
+      case _Section.cast:
+        return [
+          _intro(l10n.dlnaIntro),
+          SettingToggleRow(
+            title: l10n.dlnaEnabled,
+            subtitle: l10n.dlnaEnabledHint,
+            value: app.dlnaEnabled,
+            onChanged: (v) => services.updateSettings(app.copyWith(dlnaEnabled: v)),
+          ),
+          if (app.dlnaEnabled) ...[
+            SettingTextRow(
+              title: l10n.dlnaDeviceName,
+              value: app.dlnaDeviceName,
+              hint: l10n.dlnaDeviceNameHint,
+              onChanged: (v) => services.updateSettings(app.copyWith(dlnaDeviceName: v)),
+            ),
+            ValueListenableBuilder<DlnaStatus>(
+              valueListenable: services.dlna.status,
+              builder: (context, status, _) => _intro(_dlnaStatus(status, l10n)),
+            ),
+          ],
         ];
       case _Section.picture:
         return [

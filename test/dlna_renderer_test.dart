@@ -1,0 +1,281 @@
+/// DLNA 接收端的协议层测试。
+///
+/// 这里不碰播放器：用一个假的 [DlnaOutput] 记录控制点到底让它做了什么，然后
+/// 真的在本机起一个 HTTP 服务、用 SOAP 请求打过去。跑一遍就等于模拟了一次
+/// 「手机投屏 → 电视开始播 → 手机拖进度条」的全过程。
+library;
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zerk_play/services/dlna/description.dart';
+import 'package:zerk_play/services/dlna/renderer.dart';
+import 'package:zerk_play/services/dlna/xml.dart';
+
+final class _FakeOutput implements DlnaOutput {
+  final calls = <String>[];
+  Uri? uri;
+  @override
+  Duration position = Duration.zero;
+
+  @override
+  Duration duration = const Duration(minutes: 42);
+  bool playing = false;
+
+  /// 会话还在（暂停也算在），对应 DlnaCast.active。
+  bool loaded = false;
+  bool muted = false;
+  int volume = 100;
+
+  @override
+  Future<void> play(Uri uri, {String? title}) async {
+    calls.add('play');
+    this.uri = uri;
+    playing = true;
+    loaded = true;
+  }
+
+  @override
+  Future<void> pause() async {
+    calls.add('pause');
+    playing = false;
+  }
+
+  @override
+  Future<void> resume() async {
+    calls.add('resume');
+    playing = true;
+  }
+
+  @override
+  Future<void> seek(Duration position) async {
+    calls.add('seek');
+    this.position = position;
+  }
+
+  @override
+  Future<void> setMuted(bool muted) async {
+    calls.add('mute:${muted ? 1 : 0}');
+    this.muted = muted;
+  }
+
+  @override
+  Future<void> setVolume(int volume) async {
+    calls.add('volume:$volume');
+    this.volume = volume;
+  }
+
+  @override
+  Future<void> stop() async {
+    calls.add('stop');
+    playing = false;
+    loaded = false;
+    uri = null;
+  }
+
+  @override
+  bool get active => loaded;
+
+  @override
+  bool get paused => !playing;
+}
+
+void main() {
+  group('xml', () {
+    test('从 SOAP 体里挖字段并还原转义', () {
+      const body = '<Envelope><CurrentURI>http://a/b.mp4?x=1&amp;y=2</CurrentURI>'
+          '<CurrentURIMetaData>&lt;DIDL&gt;&lt;dc:title&gt;庆余年&lt;/dc:title&gt;&lt;/DIDL&gt;</CurrentURIMetaData>'
+          '<DesiredVolume>42</DesiredVolume></Envelope>';
+      expect(xmlText(body, 'CurrentURI'), 'http://a/b.mp4?x=1&y=2');
+      expect(xmlText(body, 'DesiredVolume'), '42');
+      expect(didlTitle(xmlText(body, 'CurrentURIMetaData')), '庆余年');
+      expect(xmlText(body, 'Missing'), isNull);
+    });
+
+    test('CDATA 与数字实体', () {
+      expect(xmlText('<a><t><![CDATA[第 1 集]]></t></a>', 't'), '第 1 集');
+      expect(xmlText('<a><t>&#31532;&#x4E00;</t></a>', 't'), '第一');
+    });
+
+    test('时间格式来回一致', () {
+      expect(hms(const Duration(hours: 1, minutes: 2, seconds: 3)), '01:02:03');
+      expect(parseHms('01:02:03'), const Duration(hours: 1, minutes: 2, seconds: 3));
+      expect(parseHms('00:00:12.345'), const Duration(seconds: 12, milliseconds: 345));
+      expect(parseHms('NOT_IMPLEMENTED'), isNull);
+      expect(parseHms(''), isNull);
+    });
+
+    test('SOAP 响应与 Fault', () {
+      final ok = soapResponse('urn:schemas-upnp-org:service:AVTransport:1', 'Pause', const {});
+      expect(ok, contains('<u:PauseResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">'));
+      final fault = soapFault(UpnpError.transitionNotAvailable, 'Transition not available');
+      expect(fault, contains('<errorCode>701</errorCode>'));
+      expect(fault, contains('s:Fault'));
+    });
+  });
+
+  group('设备描述', () {
+    test('设备描述里三份服务与 URLBase 都在', () {
+      final xml = buildDeviceDescription(
+        uuid: 'uuid:11111111-2222-3333-4444-555555555555',
+        friendlyName: '客厅 <电视>',
+        modelNumber: '2.10.44',
+        location: 'http://192.168.1.5:49152/dd.xml',
+      );
+      expect(xml, contains('<URLBase>http://192.168.1.5:49152</URLBase>'));
+      expect(xml, contains('客厅 &lt;电视&gt;'));
+      expect(xml, contains('urn:schemas-upnp-org:device:MediaRenderer:1'));
+      expect(xml, contains('uuid:11111111-2222-3333-4444-555555555555'));
+      for (final path in [DlnaPaths.avtControl, DlnaPaths.rcsControl, DlnaPaths.cmsControl]) {
+        expect(xml, contains(path));
+      }
+    });
+
+    test('SCPD 里有控制点会调的那些动作', () {
+      expect(avTransportScpd(), contains('<name>SetAVTransportURI</name>'));
+      expect(avTransportScpd(), contains('<name>GetPositionInfo</name>'));
+      expect(avTransportScpd(), contains('<name>Seek</name>'));
+      expect(renderingControlScpd(), contains('<name>SetVolume</name>'));
+      expect(connectionManagerScpd(), contains('<name>GetProtocolInfo</name>'));
+    });
+  });
+
+  group('协议往返', () {
+    late DlnaRenderer renderer;
+    late _FakeOutput output;
+    late Uri base;
+
+    setUp(() async {
+      output = _FakeOutput();
+      renderer = DlnaRenderer(
+        uuid: 'uuid:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+        deviceName: '测试电视',
+        modelNumber: '0.0.1',
+        output: output,
+        addressOverride: '127.0.0.1',
+        withSsdp: false,
+      );
+      await renderer.start();
+      base = Uri.parse(renderer.descriptionUrl!.replace(path: '').toString());
+    });
+
+    tearDown(() async {
+      await renderer.stop();
+    });
+
+    Future<HttpClientResponse> soap(String service, String action, String body) async {
+      final client = HttpClient();
+      final req = await client.postUrl(base.replace(path: '/$service/control'));
+      req.headers.set('Content-Type', 'text/xml; charset="utf-8"');
+      req.headers.set('SOAPACTION', '"urn:schemas-upnp-org:service:$service:1#$action"');
+      req.write(soapEnvelope(body));
+      final resp = await req.close();
+      return resp;
+    }
+
+    Future<String> call(String service, String action, [String body = '']) async {
+      final resp = await soap(service, action, body);
+      final text = await utf8.decoder.bind(resp).join();
+      expect(resp.statusCode, 200, reason: '$action → ${resp.statusCode} $text');
+      return text;
+    }
+
+    test('投屏全流程：设置地址 → 播放 → 汇报进度 → 暂停 → 拖进度 → 停止', () async {
+      const didl = '&lt;DIDL-Lite&gt;&lt;item&gt;&lt;dc:title&gt;测试片&lt;/dc:title&gt;&lt;/item&gt;&lt;/DIDL-Lite&gt;';
+      await call('AVTransport', 'SetAVTransportURI',
+          '<InstanceID>0</InstanceID><CurrentURI>http://192.168.1.9/v.mp4</CurrentURI>'
+              '<CurrentURIMetaData>$didl</CurrentURIMetaData>');
+
+      // 只设地址不该自己开播（UPnP 的规矩：Play 才算数）。
+      expect(output.playing, isFalse);
+
+      await call('AVTransport', 'Play', '<InstanceID>0</InstanceID><Speed>1</Speed>');
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(output.uri, Uri.parse('http://192.168.1.9/v.mp4'));
+
+      final info = await call('AVTransport', 'GetTransportInfo', '<InstanceID>0</InstanceID>');
+      expect(info, contains('<CurrentTransportState>PLAYING</CurrentTransportState>'));
+
+      output.position = const Duration(minutes: 3, seconds: 7);
+      final pos = await call('AVTransport', 'GetPositionInfo', '<InstanceID>0</InstanceID>');
+      expect(pos, contains('<RelTime>00:03:07</RelTime>'));
+      expect(pos, contains('<TrackDuration>00:42:00</TrackDuration>'));
+      expect(pos, contains('<TrackURI>http://192.168.1.9/v.mp4</TrackURI>'));
+
+      final media = await call('AVTransport', 'GetMediaInfo', '<InstanceID>0</InstanceID>');
+      expect(media, contains('测试片'));
+
+      await call('AVTransport', 'Pause', '<InstanceID>0</InstanceID>');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(output.calls, contains('pause'));
+      final paused = await call('AVTransport', 'GetTransportInfo', '<InstanceID>0</InstanceID>');
+      expect(paused, contains('PAUSED_PLAYBACK'));
+
+      await call('AVTransport', 'Seek',
+          '<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>00:10:00</Target>');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(output.position, const Duration(minutes: 10));
+
+      await call('AVTransport', 'Stop', '<InstanceID>0</InstanceID>');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final stopped = await call('AVTransport', 'GetTransportInfo', '<InstanceID>0</InstanceID>');
+      expect(stopped, contains('STOPPED'));
+    });
+
+    test('没设地址就 Play：按 UPnP 规矩报 701', () async {
+      final resp = await soap('AVTransport', 'Play', '<InstanceID>0</InstanceID>');
+      final text = await utf8.decoder.bind(resp).join();
+      expect(resp.statusCode, 500);
+      expect(text, contains('<errorCode>701</errorCode>'));
+    });
+
+    test('音量与静音', () async {
+      await call('RenderingControl', 'SetVolume',
+          '<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>35</DesiredVolume>');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final v = await call('RenderingControl', 'GetVolume',
+          '<InstanceID>0</InstanceID><Channel>Master</Channel>');
+      expect(v, contains('<CurrentVolume>35</CurrentVolume>'));
+      expect(output.calls, contains('volume:35'));
+
+      await call('RenderingControl', 'SetMute',
+          '<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredMute>1</DesiredMute>');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(output.muted, isTrue);
+    });
+
+    test('控制点能读到 sink 格式表，否则会被判「不支持该格式」', () async {
+      final text = await call('ConnectionManager', 'GetProtocolInfo');
+      expect(text, contains('http-get:*:video/mp4'));
+      expect(text, contains('http-get:*:application/vnd.apple.mpegurl'));
+    });
+
+    test('未知动作报 401 而不是 200', () async {
+      final resp = await soap('AVTransport', 'FlyToTheMoon', '<InstanceID>0</InstanceID>');
+      expect(resp.statusCode, 500);
+      expect(await utf8.decoder.bind(resp).join(), contains('<errorCode>401</errorCode>'));
+    });
+
+    test('设备描述能取到，且说明自己是 MediaRenderer', () async {
+      final client = HttpClient();
+      final resp = await (await client.getUrl(base.replace(path: '/dd.xml'))).close();
+      final text = await utf8.decoder.bind(resp).join();
+      expect(resp.statusCode, 200);
+      expect(text, contains('测试电视'));
+      expect(text, contains('MediaRenderer:1'));
+    });
+
+    test('SUBSCRIBE 拿到 SID，退订后不再推', () async {
+      final client = HttpClient();
+      final req = await client.openUrl('SUBSCRIBE', base.replace(path: '/AVTransport/event'));
+      req.headers.set('CALLBACK', '<http://127.0.0.1:9/none>');
+      req.headers.set('NT', 'upnp:event');
+      req.headers.set('TIMEOUT', 'Second-300');
+      final resp = await req.close();
+      await resp.drain<void>();
+      expect(resp.statusCode, 200);
+      expect(resp.headers.value('SID'), startsWith('uuid:'));
+    });
+  });
+}

@@ -722,5 +722,22 @@
   "voiceSimCrossFailed": "„{server}” a eșuat: {error}",
   "voiceSimCrossBlind": "„{name}” este pe „{server}”; comută serverul pentru a-l reda",
   "voiceSimCrossSearching": "Se caută pe „{server}”…",
-  "voiceSimRemoteResults": "Pe acel server (numerotare vocală)"
+  "voiceSimRemoteResults": "Pe acel server (numerotare vocală)",
+  "sectionDlna": "Receptor Cast",
+  "dlnaIntro": "Telefoanele și televizoarele din aceeași rețea pot trimite aici. Se acceptă doar adresa, fără transcodare — redarea depinde de ce poate decoda acest dispozitiv.",
+  "dlnaEnabled": "Permite trimiterea către acest dispozitiv",
+  "dlnaEnabledHint": "Odată activat, dispozitivul apare în lista de trimitere a telefonului",
+  "dlnaDeviceName": "Numele dispozitivului",
+  "dlnaDeviceNameHint": "Numele afișat în lista de trimitere; gol = „hostname · Zerk Play”",
+  "dlnaRunning": "Se primește",
+  "dlnaStopped": "Nepornit",
+  "dlnaNoNetwork": "Nu s-a găsit o adresă de rețea locală",
+  "dlnaAddress": "Adresa serviciului",
+  "dlnaCastNow": "Se trimite acum",
+  "dlnaCastLoading": "Se deschide…",
+  "dlnaCastFailed": "Această adresă nu poate fi redată",
+  "dlnaCastUntitled": "Conținut necunoscut",
+  "dlnaCastFrom": "De la {source}",
+  "dlnaCastSourceUnknown": "Trimitere din rețea",
+  "dlnaCastBackHint": "Back încheie trimiterea"
 }

@@ -722,5 +722,22 @@
   "voiceSimCrossFailed": "« {server} » a échoué : {error}",
   "voiceSimCrossBlind": "« {name} » est sur « {server} » ; changez de serveur pour le lire",
   "voiceSimCrossSearching": "Recherche sur « {server} »…",
-  "voiceSimRemoteResults": "Sur ce serveur (numérotation vocale)"
+  "voiceSimRemoteResults": "Sur ce serveur (numérotation vocale)",
+  "sectionDlna": "Récepteur Cast",
+  "dlnaIntro": "Les téléphones et téléviseurs du même réseau peuvent envoyer ici. Seule l'adresse est acceptée, sans transcodage : la lecture dépend de ce que cet appareil sait décoder.",
+  "dlnaEnabled": "Autoriser la diffusion vers cet appareil",
+  "dlnaEnabledHint": "Une fois activé, cet appareil apparaît dans la liste de diffusion du téléphone",
+  "dlnaDeviceName": "Nom de l'appareil",
+  "dlnaDeviceNameHint": "Le nom affiché dans la liste de diffusion ; vide = « hôte · Zerk Play »",
+  "dlnaRunning": "Réception en cours",
+  "dlnaStopped": "Non démarré",
+  "dlnaNoNetwork": "Aucune adresse réseau locale trouvée",
+  "dlnaAddress": "Adresse du service",
+  "dlnaCastNow": "Diffusion en cours",
+  "dlnaCastLoading": "Ouverture…",
+  "dlnaCastFailed": "Cette adresse ne peut pas être lue",
+  "dlnaCastUntitled": "Contenu inconnu",
+  "dlnaCastFrom": "Depuis {source}",
+  "dlnaCastSourceUnknown": "Diffusion réseau",
+  "dlnaCastBackHint": "Retour arrête la diffusion"
 }

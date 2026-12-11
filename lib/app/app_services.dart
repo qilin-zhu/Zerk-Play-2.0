@@ -27,6 +27,7 @@ import '../playback/sync/watch_together.dart';
 import '../services/janus/janus_service.dart';
 import '../ui/core/ui_sounds.dart';
 import 'app_settings.dart';
+import '../services/dlna/dlna_service.dart';
 import 'hub_link.dart';
 import 'saved_servers.dart';
 
@@ -53,6 +54,7 @@ final class AppServices extends ChangeNotifier {
       notifyListeners();
     });
     HubLink.changed.addListener(_detectHub);
+    unawaited(dlna.apply(_settings));
     _rebuildSeerr();
     _rebuildMetadata();
     _warmLiveTv();
@@ -69,6 +71,10 @@ final class AppServices extends ChangeNotifier {
 
   /// Servers this device has signed in to, for the sidebar's switcher.
   final SavedServers servers;
+
+  /// DLNA 接收端。开启投屏后它在局域网里广播自己，控制点投过来的 URL
+  /// 交给它自己的播放器，和 Emby 播放会话无关。
+  final dlna = DlnaService();
 
   AppSettings _settings;
   AppSettings get settings => _settings;
@@ -185,6 +191,7 @@ final class AppServices extends ChangeNotifier {
   @override
   void dispose() {
     _hubTimer?.cancel();
+    unawaited(dlna.dispose());
     servers.dispose();
     super.dispose();
   }
@@ -238,6 +245,7 @@ final class AppServices extends ChangeNotifier {
     final xtreamChanged = next.xtreamUrl != _settings.xtreamUrl || next.xtreamAccounts.length != _settings.xtreamAccounts.length ||
         next.xtreamAccounts.indexed.any((e) => e.$2 != _settings.xtreamAccounts[e.$1]) ||
         next.playlistUrl != _settings.playlistUrl || next.playlistGuideUrl != _settings.playlistGuideUrl;
+    final dlnaChanged = next.dlnaEnabled != _settings.dlnaEnabled || next.dlnaDeviceName != _settings.dlnaDeviceName;
     _settings = next;
     UiSounds.enabled = next.sounds;
     RecommendationFilter.hideAnimation = next.hideAnimation;
@@ -248,6 +256,7 @@ final class AppServices extends ChangeNotifier {
     notifyListeners();
     if (xtreamChanged) unawaited(_detectEmbyTv());
     if (metadataChanged || recommendationsChanged) markLibraryChanged();
+    if (dlnaChanged) unawaited(dlna.apply(next));
   }
 
   Future<void> signIn(

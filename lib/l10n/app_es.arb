@@ -722,5 +722,22 @@
   "voiceSimCrossFailed": "«{server}» falló: {error}",
   "voiceSimCrossBlind": "«{name}» está en «{server}»; cambia de servidor para reproducirlo",
   "voiceSimCrossSearching": "Buscando en «{server}»…",
-  "voiceSimRemoteResults": "En ese servidor (numeración por voz)"
+  "voiceSimRemoteResults": "En ese servidor (numeración por voz)",
+  "sectionDlna": "Receptor de cast",
+  "dlnaIntro": "Los móviles y televisores de la misma red pueden enviar contenido aquí. Solo se acepta la dirección y se reproduce tal cual: sin transcodificar, así que depende de lo que este equipo pueda decodificar.",
+  "dlnaEnabled": "Permitir cast a este equipo",
+  "dlnaEnabledHint": "Al activarlo, este equipo aparece en la lista de cast del móvil",
+  "dlnaDeviceName": "Nombre del equipo",
+  "dlnaDeviceNameHint": "El nombre que aparece en la lista de cast; vacío usa «hostname · Zerk Play»",
+  "dlnaRunning": "Recibiendo cast",
+  "dlnaStopped": "No iniciado",
+  "dlnaNoNetwork": "No se encontró una dirección de red local",
+  "dlnaAddress": "Dirección del servicio",
+  "dlnaCastNow": "Reproduciendo cast",
+  "dlnaCastLoading": "Abriendo…",
+  "dlnaCastFailed": "Esta dirección no se puede reproducir",
+  "dlnaCastUntitled": "Contenido desconocido",
+  "dlnaCastFrom": "Desde {source}",
+  "dlnaCastSourceUnknown": "Cast desde la red",
+  "dlnaCastBackHint": "Atrás termina el cast"
 }

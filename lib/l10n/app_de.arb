@@ -722,5 +722,22 @@
   "voiceSimCrossFailed": "„{server}“ fehlgeschlagen: {error}",
   "voiceSimCrossBlind": "„{name}“ liegt auf „{server}“; zum Abspielen zuerst den Server wechseln",
   "voiceSimCrossSearching": "Suche auf „{server}“ …",
-  "voiceSimRemoteResults": "Auf diesem Server (Sprachnummern)"
+  "voiceSimRemoteResults": "Auf diesem Server (Sprachnummern)",
+  "sectionDlna": "Cast-Empfänger",
+  "dlnaIntro": "Handys und Fernseher im selben Netzwerk können hierher streamen. Es wird nur die Adresse angenommen und unverändert abgespielt – kein Transcoding, die Wiedergabe hängt also davon ab, was dieses Gerät dekodieren kann.",
+  "dlnaEnabled": "Streaming auf dieses Gerät erlauben",
+  "dlnaEnabledHint": "Wenn aktiv, erscheint dieses Gerät in der Cast-Liste des Handys",
+  "dlnaDeviceName": "Gerätename",
+  "dlnaDeviceNameHint": "Der Name in der Cast-Liste; leer lassen für „Hostname · Zerk Play“",
+  "dlnaRunning": "Empfängt Streaming",
+  "dlnaStopped": "Nicht aktiv",
+  "dlnaNoNetwork": "Keine lokale Netzwerkadresse gefunden",
+  "dlnaAddress": "Dienstadresse",
+  "dlnaCastNow": "Wird gestreamt",
+  "dlnaCastLoading": "Wird geöffnet…",
+  "dlnaCastFailed": "Diese Adresse lässt sich nicht abspielen",
+  "dlnaCastUntitled": "Unbekannter Inhalt",
+  "dlnaCastFrom": "Von {source}",
+  "dlnaCastSourceUnknown": "Streaming aus dem Netzwerk",
+  "dlnaCastBackHint": "Zurück beendet das Streaming"
 }

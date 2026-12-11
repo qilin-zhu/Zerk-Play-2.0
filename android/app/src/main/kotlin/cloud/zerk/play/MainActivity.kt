@@ -54,6 +54,7 @@ class MainActivity : FlutterActivity() {
         if (flutterView != null && engine != null) ImeProxy.install(flutterView, engine.dartExecutor.binaryMessenger)
         if (engine != null) Updater.install(this, engine.dartExecutor.binaryMessenger)
         if (engine != null) TvHome.install(this, engine.dartExecutor.binaryMessenger)
+        if (engine != null) Multicast.install(this, engine.dartExecutor.binaryMessenger)
         TvHome.onIntent(intent, running = false)
     }
 

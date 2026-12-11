@@ -88,6 +88,8 @@ final class AppSettings {
     this.updateMirrorUrl = '',
     this.episodesDescending = false,
     this.homeRecommendationTheme = false,
+    this.dlnaEnabled = false,
+    this.dlnaDeviceName = '',
   });
 
   final String seerrUrl;
@@ -149,6 +151,12 @@ final class AppSettings {
   /// shows what the server actually holds.
   final bool homeRecommendationTheme;
 
+  /// DLNA 接收端：打开后手机/电视的投屏列表里能看到这台设备。
+  final bool dlnaEnabled;
+
+  /// 投屏列表里显示的名字，空字符串表示用「主机名 · Zerk Play」。
+  final String dlnaDeviceName;
+
   List<(String, String)> homeCollectionsOf(String userId) => homeCollections[userId] ?? const [];
 
   AppSettings withHomeCollections(String userId, List<(String, String)> picked) =>
@@ -201,6 +209,8 @@ final class AppSettings {
     String? updateMirrorUrl,
     bool? episodesDescending,
     bool? homeRecommendationTheme,
+    bool? dlnaEnabled,
+    String? dlnaDeviceName,
   }) =>
       AppSettings(
         seerrUrl: seerrUrl ?? this.seerrUrl,
@@ -232,6 +242,8 @@ final class AppSettings {
         updateMirrorUrl: updateMirrorUrl ?? this.updateMirrorUrl,
         episodesDescending: episodesDescending ?? this.episodesDescending,
         homeRecommendationTheme: homeRecommendationTheme ?? this.homeRecommendationTheme,
+        dlnaEnabled: dlnaEnabled ?? this.dlnaEnabled,
+        dlnaDeviceName: dlnaDeviceName ?? this.dlnaDeviceName,
       );
 
   static Future<bool> exist() async => (await SharedPreferences.getInstance()).containsKey(_key);
@@ -285,6 +297,8 @@ final class AppSettings {
         updateMirrorUrl: j['updateMirror'] as String? ?? '',
         episodesDescending: j['episodesDescending'] as bool? ?? false,
         homeRecommendationTheme: j['homeRecommendTheme'] as bool? ?? false,
+        dlnaEnabled: j['dlnaEnabled'] as bool? ?? false,
+        dlnaDeviceName: j['dlnaName'] as String? ?? '',
       );
     } catch (_) {
       return AppSettings(cardTrailers: !Host.isAndroid);
@@ -328,6 +342,8 @@ final class AppSettings {
         'updateMirror': updateMirrorUrl,
         'episodesDescending': episodesDescending,
         'homeRecommendTheme': homeRecommendationTheme,
+        'dlnaEnabled': dlnaEnabled,
+        'dlnaName': dlnaDeviceName,
       }),
     );
   }
