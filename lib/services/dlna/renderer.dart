@@ -403,7 +403,15 @@ final class DlnaRenderer {
       case 'Play':
         final uri = _uri;
         if (uri == null) return (UpnpError.transitionNotAvailable, null);
-        unawaited(_start(uri));
+        // 正在起播：重复的 Play 直接吞掉，不然会重建播放器。
+        if (_starting) return (0, const {});
+        // 暂停中再按播放只能「续播」。这里如果重新起播，就等于新建一个播放器
+        // 从 0 开始，手机上的进度条会跳回开头——用户实测到的就是这个。
+        if (output.active) {
+          unawaited(output.resume().then((_) => _notify('AVTransport')));
+        } else {
+          unawaited(_start(uri));
+        }
         return (0, const {});
 
       case 'Pause':

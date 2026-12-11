@@ -140,7 +140,7 @@ void main() {
       final xml = buildDeviceDescription(
         uuid: 'uuid:11111111-2222-3333-4444-555555555555',
         friendlyName: '客厅 <电视>',
-        modelNumber: '2.10.44',
+        modelNumber: '2.10.45',
         location: 'http://192.168.1.5:49152/dd.xml',
       );
       expect(xml, contains('<URLBase>http://192.168.1.5:49152</URLBase>'));
@@ -241,6 +241,23 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50));
       final stopped = await call('AVTransport', 'GetTransportInfo', '<InstanceID>0</InstanceID>');
       expect(stopped, contains('STOPPED'));
+    });
+
+    test('暂停后再 Play 是续播，不重建播放器', () async {
+      await call('AVTransport', 'SetAVTransportURI',
+          '<InstanceID>0</InstanceID><CurrentURI>http://192.168.1.9/v.mp4</CurrentURI>');
+      await call('AVTransport', 'Play', '<InstanceID>0</InstanceID>');
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(output.calls, contains('play'));
+
+      await call('AVTransport', 'Pause', '<InstanceID>0</InstanceID>');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      output.calls.clear();
+
+      await call('AVTransport', 'Play', '<InstanceID>0</InstanceID>');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      // 只能 resume。再调一次 play 就是新建播放器从 0 开始，手机上的进度会跳回开头。
+      expect(output.calls, ['resume']);
     });
 
     test('没设地址就 Play：按 UPnP 规矩报 701', () async {
