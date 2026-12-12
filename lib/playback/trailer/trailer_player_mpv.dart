@@ -80,8 +80,10 @@ final class _MpvTrailerPlayer extends TrailerPlayer {
     final opening = _opening = Completer<bool>();
     final proxy = await ChunkedProxy.instance;
     if (_disposed || !identical(_opening, opening)) return false;
-    final video = proxy.wrap(trailer.video);
-    final audio = trailer.audio == null ? null : proxy.wrap(trailer.audio!);
+    // B站这类流带请求头经本地代理透传；YouTube 走原来的 clen 分块包装。
+    final video = proxy.wrap(trailer.video, headers: trailer.headers);
+    final audio =
+        trailer.audio == null ? null : proxy.wrap(trailer.audio!, headers: trailer.headers);
     _state.value = TrailerState(textureId: _textureId, muted: muted);
     _mpv.setProperty('mute', muted ? 'yes' : 'no');
     _mpv.setProperty('pause', 'no');

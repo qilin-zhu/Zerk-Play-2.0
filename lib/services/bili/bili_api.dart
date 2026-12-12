@@ -24,6 +24,13 @@ const _ua =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
     '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
+/// 拉 B站 CDN（bilivideo/mcdn 等节点）必须带的请求头：CDN 校验 Referer，
+/// 缺了直接 HTTP 403。UA 与 Referer 对齐真机验证过的 Python 探测程序。
+const Map<String, String> biliCdnHeaders = {
+  'Referer': 'https://www.bilibili.com/',
+  'User-Agent': _ua,
+};
+
 const qnNames = <int, String>{
   6: '240P',
   16: '360P',

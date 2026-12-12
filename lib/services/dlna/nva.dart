@@ -479,10 +479,13 @@ final class NvaReceiver {
     }
 
     try {
+      // B站 CDN 校验 Referer，缺了 403（2026-12-12 真机日志确认：播放接口成功、
+      // mpv 拉流全 403 → 黑一下屏）。流经 ChunkedProxy 注入这组头再拉。
       await cast.playCandidates(
         media.videoUrls,
         audioUrls: media.audioUrls,
         title: media.title,
+        headers: biliCdnHeaders,
       );
       if (_position > Duration.zero) await cast.seek(_position);
     } on Object catch (e) {

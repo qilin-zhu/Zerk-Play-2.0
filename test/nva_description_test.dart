@@ -29,7 +29,12 @@ final class _IdlePlayer implements NvaPlayer {
   Duration get duration => Duration.zero;
 
   @override
-  Future<void> playCandidates(List<Uri> videos, {List<Uri> audioUrls = const [], String? title}) async {}
+  Future<void> playCandidates(
+    List<Uri> videos, {
+    List<Uri> audioUrls = const [],
+    String? title,
+    Map<String, String>? headers,
+  }) async {}
 
   @override
   Future<void> pause() async {}

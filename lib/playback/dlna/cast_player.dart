@@ -65,7 +65,7 @@ final class DlnaCast implements DlnaOutput, NvaPlayer {
   Duration get duration => _player?.state.value.duration ?? Duration.zero;
 
   @override
-  Future<void> play(Uri uri, {Uri? audio, String? title}) async {
+  Future<void> play(Uri uri, {Uri? audio, String? title, Map<String, String>? headers}) async {
     if (_starting) return;
     _starting = true;
     try {
@@ -78,9 +78,9 @@ final class DlnaCast implements DlnaOutput, NvaPlayer {
       _volume = 100;
       _muted = false;
       now.value = DlnaCastInfo(uri: uri, title: title);
-      onLog('[cast] 起播 $uri${audio == null ? '' : '（+ 独立音轨）'}');
+      onLog('[cast] 起播 $uri${audio == null ? '' : '（+ 独立音轨）'}${headers == null ? '' : '（带请求头）'}');
       // B站的 DASH 音视频是两条流：`audio` 走 mpv 的 audio-file，否则有画面没声音。
-      final ok = await p.open(TrailerStream(uri, audio: audio), muted: false);
+      final ok = await p.open(TrailerStream(uri, audio: audio, headers: headers), muted: false);
       if (!ok) {
         await _disposePlayer();
         throw StateError('打不开这个地址');
@@ -102,13 +102,18 @@ final class DlnaCast implements DlnaOutput, NvaPlayer {
   ///
   /// 音轨同理：先按首选音轨试，全都不行再去掉音轨试一遍，至少画面能出来。
   @override
-  Future<void> playCandidates(List<Uri> videos, {List<Uri> audioUrls = const [], String? title}) async {
+  Future<void> playCandidates(
+    List<Uri> videos, {
+    List<Uri> audioUrls = const [],
+    String? title,
+    Map<String, String>? headers,
+  }) async {
     if (videos.isEmpty) throw StateError('没有可播放的地址');
     Object? last;
     for (final audio in [if (audioUrls.isNotEmpty) audioUrls.first, null]) {
       for (final video in videos.take(3)) {
         try {
-          await play(video, audio: audio, title: title);
+          await play(video, audio: audio, title: title, headers: headers);
           return;
         } on Object catch (e) {
           last = e;

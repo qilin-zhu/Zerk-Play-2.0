@@ -55,8 +55,10 @@ final class _AndroidTrailerPlayer extends TrailerPlayer {
     if (_disposed || !identical(_opening, opening)) return false;
     _state.value = TrailerState(textureId: _id, muted: muted);
     await _call('open', {
-      'video': proxy.wrap(trailer.video).toString(),
-      'audio': trailer.audio == null ? null : proxy.wrap(trailer.audio!).toString(),
+      'video': proxy.wrap(trailer.video, headers: trailer.headers).toString(),
+      'audio': trailer.audio == null
+          ? null
+          : proxy.wrap(trailer.audio!, headers: trailer.headers).toString(),
       'muted': muted,
     });
     return opening.future.timeout(const Duration(seconds: 20), onTimeout: () {

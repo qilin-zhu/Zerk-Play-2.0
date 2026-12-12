@@ -19,7 +19,8 @@ import 'package:zerk_play/services/dlna/nva.dart';
 import 'package:zerk_play/services/dlna/nva_player.dart';
 
 final class _FakePlayer implements NvaPlayer {
-  final played = <({List<Uri> videos, List<Uri> audios, String? title})>[];
+  final played =
+      <({List<Uri> videos, List<Uri> audios, String? title, Map<String, String>? headers})>[];
   bool paused = false;
   bool stopped = false;
   bool session = false;
@@ -40,8 +41,9 @@ final class _FakePlayer implements NvaPlayer {
     List<Uri> videos, {
     List<Uri> audioUrls = const [],
     String? title,
+    Map<String, String>? headers,
   }) async {
-    played.add((videos: videos, audios: audioUrls, title: title));
+    played.add((videos: videos, audios: audioUrls, title: title, headers: headers));
     session = true;
     paused = false;
     stopped = false;
@@ -256,6 +258,11 @@ void main() {
       reason: 'B站音视频分离，只给视频就没声音',
     );
     expect(player.played.single.title, '测试视频');
+    expect(
+      player.played.single.headers,
+      biliCdnHeaders,
+      reason: 'B站 CDN 校验 Referer，缺了 mpv 拉流 403（黑一下屏）',
+    );
   });
 
   test('暂停 / 继续 都会回推 playState，手机按钮才跟着变', () async {

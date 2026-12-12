@@ -12,10 +12,14 @@ import '../../data/seerr_api.dart';
 
 @immutable
 final class TrailerStream {
-  const TrailerStream(this.video, {this.audio});
+  const TrailerStream(this.video, {this.audio, this.headers});
 
   final Uri video;
   final Uri? audio;
+
+  /// 访问 [video]/[audio] 需要的请求头（B站 CDN 校验 Referer）。播放端把流
+  /// 经 [ChunkedProxy] 注入这些头后拉取；null 表示直接拉原地址（YouTube）。
+  final Map<String, String>? headers;
 }
 
 @immutable

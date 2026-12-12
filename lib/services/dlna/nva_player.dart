@@ -7,10 +7,13 @@ library;
 /// 投屏播放端（`DlnaCast` 实现，测试里用假的）。
 abstract interface class NvaPlayer {
   /// 候选地址依次试：B站每条流都给一组 CDN 备用节点，第一个不通就换下一个。
+  ///
+  /// [headers] 是拉流需要的请求头（B站 CDN 校验 Referer）。
   Future<void> playCandidates(
     List<Uri> videos, {
     List<Uri> audioUrls,
     String? title,
+    Map<String, String>? headers,
   });
 
   Future<void> pause();
