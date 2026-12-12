@@ -1,8 +1,8 @@
 /// 投屏时的全屏画面。
 ///
-/// 只管画：黑底 + 播放器的纹理 + 左上角一张「谁在投、投的什么」的卡片 + 底部
-/// 进度。控制点在手机上操作，这台设备上唯一要能做的就是「看懂发生了什么、
-/// 并且能按返回键退出投屏」。
+/// 画：黑底 + 播放器的纹理 + 左上角一张「谁在投、投的什么」的卡片 + 底部进度
+/// 与按钮。控制点在手机上操作，但本机也得能直接上手：鼠标/键盘可以暂停播放、
+/// 快进快退、开关 B站弹幕、退出投屏（手机端状态会跟着回推）。
 ///
 /// 正常播放时这些界面元素只出现三秒就淡出，屏幕上只剩视频本身；暂停或还在
 /// 加载时它们会回来——那时候画面是静止的，没有进度条反而看不出发生了什么。
@@ -12,6 +12,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'package:canvas_danmaku/canvas_danmaku.dart';
 
@@ -37,8 +38,8 @@ class DlnaCastPage extends StatefulWidget {
   /// B站投屏时这条稿件（cid）的全量弹幕；普通 DLNA 投屏没有。
   final ValueListenable<List<BiliDanmaku>>? danmaku;
 
-  /// 手机上的「弹幕开关」。
-  final ValueListenable<bool>? danmakuOn;
+  /// 弹幕开关。手机上的开关和本机按钮写同一个 notifier，两边永远一致。
+  final ValueNotifier<bool>? danmakuOn;
 
   /// 推流过来的控制点名字（手机型号之类），拿不到就显示「投屏」。
   final String sourceName;
@@ -135,6 +136,79 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
     });
   }
 
+  /// 鼠标动了/点了按钮：把界面请出来（下次 tick 会重新起 3s 倒计时）。
+  void _showChrome() {
+    _hideTimer?.cancel();
+    _hideTimer = null;
+    if (mounted && !_chrome) setState(() => _chrome = true);
+  }
+
+  void _togglePlay() {
+    final s = _state?.value;
+    if (s == null || s.textureId == null) return;
+    if (s.paused) {
+      widget.cast.resume();
+    } else {
+      widget.cast.pause();
+    }
+    _showChrome();
+  }
+
+  void _seekTo(Duration target) {
+    final s = _state?.value;
+    if (s == null || s.duration.inMilliseconds <= 0) return;
+    final t = target < Duration.zero
+        ? Duration.zero
+        : (target > s.duration ? s.duration : target);
+    widget.cast.seek(t);
+    _showChrome();
+  }
+
+  void _seekBy(Duration delta) {
+    final s = _state?.value;
+    if (s == null) return;
+    _seekTo(s.position + delta);
+  }
+
+  void _seekFraction(double fraction) {
+    final s = _state?.value;
+    if (s == null || s.duration.inMilliseconds <= 0) return;
+    _seekTo(Duration(milliseconds: (s.duration.inMilliseconds * fraction.clamp(0.0, 1.0)).round()));
+  }
+
+  /// 本机弹幕开关：写同一个 notifier，手机端下一次按开关拿到的就是新值。
+  void _toggleDanmaku() {
+    final n = widget.danmakuOn;
+    if (n == null) return;
+    n.value = !n.value;
+    _showChrome();
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    switch (castKeyAction(event.logicalKey)) {
+      case CastKeyAction.togglePlay:
+        _togglePlay();
+        return KeyEventResult.handled;
+      case CastKeyAction.exit:
+        widget.onExit();
+        return KeyEventResult.handled;
+      case CastKeyAction.rewind:
+        _seekBy(const Duration(seconds: -10));
+        return KeyEventResult.handled;
+      case CastKeyAction.forward:
+        _seekBy(const Duration(seconds: 10));
+        return KeyEventResult.handled;
+      case CastKeyAction.toggleDanmaku:
+        _toggleDanmaku();
+        return KeyEventResult.handled;
+      case null:
+        return KeyEventResult.ignored;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -151,54 +225,117 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
           onPopInvokedWithResult: (didPop, _) {
             if (!didPop) widget.onExit();
           },
-          child: ColoredBox(
-            color: Colors.black,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                if (s.textureId != null) Texture(textureId: s.textureId!, filterQuality: FilterQuality.medium),
-                if (_dmOn && _dmBySecond.isNotEmpty)
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(48, 24, 48, 96),
-                        child: _CastDanmaku(
-                          position: s.position,
-                          paused: s.paused || s.textureId == null,
-                          bySecond: _dmBySecond,
+          child: Focus(
+            autofocus: true,
+            onKeyEvent: _onKey,
+            child: MouseRegion(
+              onHover: (_) => _showChrome(),
+              child: ColoredBox(
+                color: Colors.black,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    // 点画面 = 播放/暂停（界面显不显都行）。
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _togglePlay,
+                      child: s.textureId != null
+                          ? Texture(textureId: s.textureId!, filterQuality: FilterQuality.medium)
+                          : const SizedBox.expand(),
+                    ),
+                    if (_dmOn && _dmBySecond.isNotEmpty)
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(48, 24, 48, 96),
+                            child: _CastDanmaku(
+                              position: s.position,
+                              paused: s.paused || s.textureId == null,
+                              bySecond: _dmBySecond,
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (s.textureId == null)
+                      Center(
+                        child: Text(
+                          s.failed ? l10n.dlnaCastFailed : l10n.dlnaCastLoading,
+                          style: Zt.body,
+                        ),
+                      ),
+                    // 界面元素整块淡出，不逐个动：一起消失才像「只剩画面」。
+                    // 隐藏时必须不吃指针，按钮层才不会挡住点画面的暂停。
+                    IgnorePointer(
+                      ignoring: !_chrome,
+                      child: AnimatedOpacity(
+                        opacity: _chrome ? 1 : 0,
+                        duration: const Duration(milliseconds: 400),
+                        curve: Curves.easeOut,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Positioned(
+                              left: 40,
+                              top: 40,
+                              child: _Card(title: title, source: widget.sourceName, state: s),
+                            ),
+                            Positioned(
+                              left: 40,
+                              right: 40,
+                              bottom: 36,
+                              child: _Bar(
+                                state: s,
+                                hint: l10n.dlnaCastBackHint,
+                                paused: s.paused,
+                                danmakuAvailable: widget.danmakuOn != null,
+                                danmakuOn: _dmOn,
+                                onPlayPause: _togglePlay,
+                                onExit: widget.onExit,
+                                onDanmaku: _toggleDanmaku,
+                                onSeekFraction: _seekFraction,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
-                  ),
-                if (s.textureId == null)
-                  Center(
-                    child: Text(
-                      s.failed ? l10n.dlnaCastFailed : l10n.dlnaCastLoading,
-                      style: Zt.body,
-                    ),
-                  ),
-                // 界面元素整块淡出，不逐个动：一起消失才像「只剩画面」。
-                AnimatedOpacity(
-                  opacity: _chrome ? 1 : 0,
-                  duration: const Duration(milliseconds: 400),
-                  curve: Curves.easeOut,
-                  child: IgnorePointer(
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        Positioned(left: 40, top: 40, child: _Card(title: title, source: widget.sourceName, state: s)),
-                        Positioned(left: 40, right: 40, bottom: 36, child: _Bar(state: s, hint: l10n.dlnaCastBackHint)),
-                      ],
-                    ),
-                  ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         ),
       ),
     );
   }
+}
+
+/// 键盘动作：space=播放/暂停、Esc/返回=退出、←/→=∓10s、D/M=弹幕开关。
+enum CastKeyAction { togglePlay, exit, rewind, forward, toggleDanmaku }
+
+/// 键盘 → 动作映射。独立出来是为了能直接单测。
+CastKeyAction? castKeyAction(LogicalKeyboardKey key) {
+  if (key == LogicalKeyboardKey.space ||
+      key == LogicalKeyboardKey.mediaPlayPause ||
+      key == LogicalKeyboardKey.mediaPlay ||
+      key == LogicalKeyboardKey.mediaPause) {
+    return CastKeyAction.togglePlay;
+  }
+  if (key == LogicalKeyboardKey.escape ||
+      key == LogicalKeyboardKey.goBack ||
+      key == LogicalKeyboardKey.browserBack) {
+    return CastKeyAction.exit;
+  }
+  if (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.mediaRewind) {
+    return CastKeyAction.rewind;
+  }
+  if (key == LogicalKeyboardKey.arrowRight || key == LogicalKeyboardKey.mediaFastForward) {
+    return CastKeyAction.forward;
+  }
+  if (key == LogicalKeyboardKey.keyD || key == LogicalKeyboardKey.keyM) {
+    return CastKeyAction.toggleDanmaku;
+  }
+  return null;
 }
 
 class _Card extends StatelessWidget {
@@ -247,10 +384,27 @@ class _Card extends StatelessWidget {
 }
 
 class _Bar extends StatelessWidget {
-  const _Bar({required this.state, required this.hint});
+  const _Bar({
+    required this.state,
+    required this.hint,
+    required this.paused,
+    required this.danmakuAvailable,
+    required this.danmakuOn,
+    required this.onPlayPause,
+    required this.onExit,
+    required this.onDanmaku,
+    required this.onSeekFraction,
+  });
 
   final TrailerState state;
   final String hint;
+  final bool paused;
+  final bool danmakuAvailable;
+  final bool danmakuOn;
+  final VoidCallback onPlayPause;
+  final VoidCallback onExit;
+  final VoidCallback onDanmaku;
+  final void Function(double fraction) onSeekFraction;
 
   @override
   Widget build(BuildContext context) {
@@ -258,22 +412,25 @@ class _Bar extends StatelessWidget {
     final value = total <= 0 ? 0.0 : (state.position.inMilliseconds / total).clamp(0.0, 1.0);
     return Row(
       children: [
+        _Btn(
+          icon: paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+          onPressed: onPlayPause,
+        ),
+        const SizedBox(width: 10),
         Text(_hms(state.position), style: Zt.caption),
         const SizedBox(width: 14),
-        Expanded(
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(2),
-            child: LinearProgressIndicator(
-              value: value,
-              minHeight: 4,
-              backgroundColor: Colors.white24,
-              valueColor: const AlwaysStoppedAnimation(Zc.accentSoft),
-            ),
-          ),
-        ),
+        Expanded(child: _Progress(value: value, enabled: total > 0, onSeekFraction: onSeekFraction)),
         const SizedBox(width: 14),
         Text(_hms(state.duration), style: Zt.caption),
-        const SizedBox(width: 24),
+        const SizedBox(width: 10),
+        if (danmakuAvailable)
+          _Btn(
+            icon: danmakuOn ? Icons.subtitles_rounded : Icons.subtitles_off_outlined,
+            color: danmakuOn ? Zc.accentSoft : null,
+            onPressed: onDanmaku,
+          ),
+        _Btn(icon: Icons.close_rounded, onPressed: onExit),
+        const SizedBox(width: 10),
         Text(hint, style: Zt.caption.copyWith(color: Zc.textFaint)),
       ],
     );
@@ -286,6 +443,68 @@ class _Bar extends StatelessWidget {
     final s = t % 60;
     String two(int v) => v.toString().padLeft(2, '0');
     return h > 0 ? '$h:${two(m)}:${two(s)}' : '${two(m)}:${two(s)}';
+  }
+}
+
+/// 播放/弹幕/退出按钮。图标表意，不引入新文案。
+class _Btn extends StatelessWidget {
+  const _Btn({required this.icon, required this.onPressed, this.color});
+
+  final IconData icon;
+  final VoidCallback onPressed;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      onPressed: onPressed,
+      icon: Icon(icon, size: 26),
+      color: color ?? Colors.white,
+      hoverColor: Colors.white24,
+      splashRadius: 22,
+    );
+  }
+}
+
+/// 可点可拖的进度条：点击跳到该处、水平拖动连续 seek。
+class _Progress extends StatelessWidget {
+  const _Progress({required this.value, required this.enabled, required this.onSeekFraction});
+
+  final double value;
+  final bool enabled;
+  final void Function(double fraction) onSeekFraction;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget bar = ClipRRect(
+      borderRadius: BorderRadius.circular(3),
+      child: Stack(
+        children: [
+          Container(height: 6, color: Colors.white24),
+          FractionallySizedBox(
+            widthFactor: value,
+            child: Container(height: 6, color: Zc.accentSoft),
+          ),
+        ],
+      ),
+    );
+    if (!enabled) return bar;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        void seekToLocal(double dx) {
+          final w = constraints.maxWidth;
+          if (w <= 0) return;
+          onSeekFraction((dx / w).clamp(0.0, 1.0));
+        }
+
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (d) => seekToLocal(d.localPosition.dx),
+          onHorizontalDragUpdate: (d) => seekToLocal(d.localPosition.dx),
+          child: bar,
+        );
+      },
+    );
   }
 }
 
