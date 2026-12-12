@@ -23,6 +23,12 @@ final class _IdlePlayer implements NvaPlayer {
   bool get hasSession => false;
 
   @override
+  bool get paused => false;
+
+  @override
+  void Function()? onLocalAction;
+
+  @override
   Duration get position => Duration.zero;
 
   @override

@@ -21,11 +21,15 @@ import 'package:zerk_play/services/dlna/nva_player.dart';
 final class _FakePlayer implements NvaPlayer {
   final played =
       <({List<Uri> videos, List<Uri> audios, String? title, Map<String, String>? headers})>[];
+  @override
   bool paused = false;
   bool stopped = false;
   bool session = false;
   Duration lastSeek = Duration.zero;
   int volume = 100;
+
+  @override
+  void Function()? onLocalAction;
 
   @override
   Duration position = Duration.zero;
@@ -50,10 +54,16 @@ final class _FakePlayer implements NvaPlayer {
   }
 
   @override
-  Future<void> pause() async => paused = true;
+  Future<void> pause() async {
+    paused = true;
+    onLocalAction?.call();
+  }
 
   @override
-  Future<void> resume() async => paused = false;
+  Future<void> resume() async {
+    paused = false;
+    onLocalAction?.call();
+  }
 
   @override
   Future<void> stop() async {
@@ -62,7 +72,10 @@ final class _FakePlayer implements NvaPlayer {
   }
 
   @override
-  Future<void> seek(Duration position) async => lastSeek = position;
+  Future<void> seek(Duration position) async {
+    lastSeek = position;
+    onLocalAction?.call();
+  }
 
   @override
   Future<void> setVolume(int value) async => volume = value;
@@ -309,5 +322,42 @@ void main() {
     );
     expect(progress.data!['duration'], 1006);
     expect(player.lastSeek, const Duration(seconds: 300));
+  });
+
+  test('本机暂停/继续（页面点按钮）：立即回推 playState，不等手机指令', () async {
+    phone.command(3, 'Play', {'aid': 1, 'cid': 2, 'title': 'x'});
+    await phone.waitPlayState(4);
+
+    // 播放器页面的暂停按钮直接调 cast.pause() → onLocalAction 回调。
+    await player.pause();
+    final paused = await phone.waitPlayState(5);
+    expect(paused.data!['playState'], 5);
+
+    await player.resume();
+    await phone.waitPlayState(4);
+  });
+
+  test('本机拖进度条：立即回推 OnProgress', () async {
+    phone.command(3, 'Play', {'aid': 1, 'cid': 2, 'title': 'x'});
+    await phone.waitPlayState(4);
+
+    player.position = const Duration(seconds: 480);
+    player.onLocalAction?.call(); // 模拟 seek 完成后的回调
+    final progress = await phone.waitFor(
+      (f) => f.method == 'OnProgress' && (f.data?['position'] as num?) == 480,
+      what: 'position=480',
+    );
+    expect(progress.data!['duration'], 1006);
+  });
+
+  test('本机退出投屏（播放器被停掉）：手机收到 playState=7', () async {
+    phone.command(3, 'Play', {'aid': 1, 'cid': 2, 'title': 'x'});
+    await phone.waitPlayState(4);
+
+    // 页面退出会走 cast.stop()；回调发现会话没了也要把手机归零，
+    // 不能等下一个指令来了才发现。
+    await player.stop();
+    player.onLocalAction?.call();
+    await phone.waitPlayState(7);
   });
 }

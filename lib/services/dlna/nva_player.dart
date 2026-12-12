@@ -30,6 +30,15 @@ abstract interface class NvaPlayer {
 
   Duration get duration;
 
+  /// 真实播放状态：本机（投屏页面）暂停时为 true。接收端拿它对齐手机端
+  /// 的播放状态——本机操作不经过接收端的指令入口，只能从播放器反查。
+  bool get paused;
+
   /// 还有没有投屏会话在（用户按返回 / 播放器出错后为 false）。
   bool get hasSession;
+
+  /// 本机操作（页面按钮/键盘/进度条）改变状态或进度后的回调。接收端挂上它，
+  /// 把暂停/继续/跳转立刻回报给手机，不等 1 秒的同步 tick。接收端自己调
+  /// pause/resume/seek 也会触发，由接收端按「状态是否真的变了」去重。
+  void Function()? onLocalAction;
 }

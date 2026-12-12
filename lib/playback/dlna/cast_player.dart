@@ -38,6 +38,9 @@ final class DlnaCast implements DlnaOutput, NvaPlayer {
   /// 界面用：当前在投什么。null 表示没有投屏会话。
   final now = ValueNotifier<DlnaCastInfo?>(null);
 
+  @override
+  void Function()? onLocalAction;
+
   Uri? get uri => _uri;
 
   @override
@@ -96,7 +99,10 @@ final class DlnaCast implements DlnaOutput, NvaPlayer {
   }
 
   @override
-  Future<void> resume() async => _player?.setPaused(false);
+  Future<void> resume() async {
+    _player?.setPaused(false);
+    onLocalAction?.call();
+  }
 
   /// 候选地址依次试（B站每条流都给一组 CDN 备用节点，mcdn 那批在本机常握手超时）。
   ///
@@ -125,7 +131,10 @@ final class DlnaCast implements DlnaOutput, NvaPlayer {
   }
 
   @override
-  Future<void> pause() async => _player?.setPaused(true);
+  Future<void> pause() async {
+    _player?.setPaused(true);
+    onLocalAction?.call();
+  }
 
   @override
   Future<void> stop() async {
@@ -139,6 +148,7 @@ final class DlnaCast implements DlnaOutput, NvaPlayer {
     final delta = position - p.state.value.position;
     if (delta == Duration.zero) return;
     p.seekBy(delta);
+    onLocalAction?.call();
   }
 
   @override

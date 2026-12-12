@@ -92,6 +92,10 @@ final class NvaReceiver {
   Map<String, Object?>? _menu;
   var _title = '';
 
+  /// 接收端自己正在调 cast 的 pause/resume/seek：回调照常触发，但不去
+  /// 抢先改状态——setPlayState 随后自己回报，避免一次操作推两遍。
+  bool _applying = false;
+
   bool get running => _running;
 
   bool get playing => _status == 'PLAYING' || _status == 'PAUSED';
@@ -123,6 +127,8 @@ final class NvaReceiver {
     }
     _boundPort = _server!.port;
     _running = true;
+    // 本机（投屏页面）的暂停/继续/拖进度条：立刻回报手机，不等 1 秒 tick。
+    cast.onLocalAction = _onLocalAction;
     _server!.listen(_accept, onError: (Object e) => log('[nva] accept 出错：$e'));
     _tick = Timer.periodic(const Duration(seconds: 1), (_) => _syncTick());
     log('[nva] B站投屏接收端已启动：TCP $boundPort，UDN $identity');
@@ -481,13 +487,18 @@ final class NvaReceiver {
     try {
       // B站 CDN 校验 Referer，缺了 403（2026-12-12 真机日志确认：播放接口成功、
       // mpv 拉流全 403 → 黑一下屏）。流经 ChunkedProxy 注入这组头再拉。
-      await cast.playCandidates(
-        media.videoUrls,
-        audioUrls: media.audioUrls,
-        title: media.title,
-        headers: biliCdnHeaders,
-      );
-      if (_position > Duration.zero) await cast.seek(_position);
+      _applying = true;
+      try {
+        await cast.playCandidates(
+          media.videoUrls,
+          audioUrls: media.audioUrls,
+          title: media.title,
+          headers: biliCdnHeaders,
+        );
+        if (_position > Duration.zero) await cast.seek(_position);
+      } finally {
+        _applying = false;
+      }
     } on Object catch (e) {
       _status = 'IDLE';
       client.lastStatus = 'IDLE';
@@ -532,12 +543,17 @@ final class NvaReceiver {
     if (!playing) {
       throw BiliException('当前没有在播放，不能${target == 'PAUSED' ? '暂停' : '继续'}');
     }
-    if (target == 'PAUSED') {
-      await cast.pause();
-      log('[state] 暂停播放');
-    } else {
-      await cast.resume();
-      log('[state] 继续播放');
+    _applying = true;
+    try {
+      if (target == 'PAUSED') {
+        await cast.pause();
+        log('[state] 暂停播放');
+      } else {
+        await cast.resume();
+        log('[state] 继续播放');
+      }
+    } finally {
+      _applying = false;
     }
     _status = target;
     broadcastState(force: true);
@@ -549,9 +565,40 @@ final class NvaReceiver {
     var pos = position.inMilliseconds < 0 ? 0 : position.inMilliseconds;
     if (total > 0 && pos > total) pos = total;
     _position = Duration(milliseconds: pos);
-    await cast.seek(_position);
+    _applying = true;
+    try {
+      await cast.seek(_position);
+    } finally {
+      _applying = false;
+    }
     broadcastProgress();
     log('[state] 进度跳到 ${pos ~/ 1000}s（已回报手机 OnProgress）');
+  }
+
+  /// 本机（投屏页面）操作：暂停/继续/拖进度条。立即对齐并回报，不等 1 秒 tick。
+  void _onLocalAction() {
+    if (_applying) return;
+    if (!playing) return;
+    if (!cast.hasSession) {
+      // 本机把投屏停了（退出页面的路径之外，例如播放器自己崩了）：手机也归零。
+      _status = 'IDLE';
+      _position = Duration.zero;
+      broadcastState(force: true);
+      log('[state] 本机停止播放，已回报手机 playState=7');
+      return;
+    }
+    final total = cast.duration;
+    if (total > Duration.zero) _duration = total;
+    final pos = cast.position;
+    if (pos > Duration.zero) _position = pos;
+    // 本机暂停/继续不经过指令入口，状态只能从播放器反查。
+    final real = cast.paused ? 'PAUSED' : 'PLAYING';
+    if (real != _status) {
+      _status = real;
+      broadcastState(force: true);
+      log('[state] 本机${real == 'PAUSED' ? '暂停' : '继续'}，已回报手机');
+    }
+    broadcastProgress();
   }
 
   void broadcastState({bool force = false}) {
@@ -586,6 +633,14 @@ final class NvaReceiver {
       broadcastState(force: true);
       log('[state] 投屏结束（本机播放器已停止）');
       return;
+    }
+    // 兜底：本机暂停/继续正常走 onLocalAction 回调，这里再对一次，
+    // 回调链路出问题时状态最多延迟一秒也能对上。
+    final real = cast.paused ? 'PAUSED' : 'PLAYING';
+    if (real != _status) {
+      _status = real;
+      broadcastState(force: true);
+      log('[state] 播放器状态对齐为 $_status（tick 兜底），已回报手机');
     }
     broadcastState();
     broadcastProgress();
