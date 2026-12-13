@@ -149,8 +149,13 @@ class _SignInPageState extends State<SignInPage> {
   Future<void> _signInManual() => _run(() async {
         var url = _server.text.trim();
         if (url.isNotEmpty && !url.contains('://')) url = 'http://$url';
-        await AppServicesScope.read(context)
-            .signIn(server: url, kind: _kind, username: _user.text.trim(), password: _pass.text);
+        final services = AppServicesScope.read(context);
+        if (_kind == ServerKind.music) {
+          // 飞牛音乐走独立账号体系，不占用媒体服务器的会话。
+          await services.signInMusic(server: url, username: _user.text.trim(), password: _pass.text);
+        } else {
+          await services.signIn(server: url, kind: _kind, username: _user.text.trim(), password: _pass.text);
+        }
         _closeIfAdded();
       });
 
@@ -532,8 +537,39 @@ class _Choice<T> extends StatelessWidget {
   final ValueChanged<T> onChanged;
   final String? title;
 
+  /// 左栏 640 宽；超过 3 个选项排 2×2，单行塞 4 个会把「飞牛音乐」挤变形。
+  static const _twoColWidth = 312.0;
+
+  Widget _chip(T kind, {double? width}) {
+    return TvFocusable(
+      onSelect: () => onChanged(kind),
+      builder: (context, focused) {
+        final selected = kind == value;
+        return AnimatedContainer(
+          duration: Zm.fast,
+          height: 64,
+          width: width,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected ? Zc.accent : (focused ? Zc.surfaceTop : Zc.surface),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: focused ? Colors.white : Zc.outline, width: focused ? 2.5 : 1.5),
+          ),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (selected) ...[const Icon(Icons.check_rounded, size: 26, color: Colors.white), const SizedBox(width: 8)],
+            Flexible(
+              child: Text(label(kind),
+                  style: Zt.label.copyWith(fontSize: 24, color: Colors.white), overflow: TextOverflow.ellipsis),
+            ),
+          ]),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final twoCol = values.length > 3;
     return Padding(
       padding: const EdgeInsets.only(bottom: 18),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -542,36 +578,19 @@ class _Choice<T> extends StatelessWidget {
             padding: const EdgeInsets.only(left: 4, bottom: 10),
             child: Text(title!, style: Zt.caption.copyWith(fontSize: 20)),
           ),
-        Row(children: [
-          for (final kind in values) ...[
-            if (kind != values.first) const SizedBox(width: 16),
-            Expanded(
-              child: TvFocusable(
-                onSelect: () => onChanged(kind),
-                builder: (context, focused) {
-                  final selected = kind == value;
-                  return AnimatedContainer(
-                    duration: Zm.fast,
-                    height: 64,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: selected ? Zc.accent : (focused ? Zc.surfaceTop : Zc.surface),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: focused ? Colors.white : Zc.outline, width: focused ? 2.5 : 1.5),
-                    ),
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      if (selected) ...[const Icon(Icons.check_rounded, size: 26, color: Colors.white), const SizedBox(width: 8)],
-                      Flexible(
-                        child: Text(label(kind),
-                            style: Zt.label.copyWith(fontSize: 24, color: Colors.white), overflow: TextOverflow.ellipsis),
-                      ),
-                    ]),
-                  );
-                },
-              ),
-            ),
-          ],
-        ]),
+        if (twoCol)
+          Wrap(
+            spacing: 16,
+            runSpacing: 14,
+            children: [for (final kind in values) _chip(kind, width: _twoColWidth)],
+          )
+        else
+          Row(children: [
+            for (final kind in values) ...[
+              if (kind != values.first) const SizedBox(width: 16),
+              Expanded(child: _chip(kind)),
+            ],
+          ]),
       ]),
     );
   }
