@@ -379,4 +379,6 @@ String _kindAsset(ServerKind kind) => switch (kind) {
       ServerKind.emby => 'assets/servers/emby.png',
       ServerKind.jellyfin => 'assets/servers/jellyfin.png',
       ServerKind.fnos => 'assets/servers/fnos.png',
+      // 音乐服务器只活在登录页的选择行，不进菜单；此处仅为穷尽匹配。
+      ServerKind.music => 'assets/servers/fnos.png',
     };
