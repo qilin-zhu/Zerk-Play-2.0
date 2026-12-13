@@ -325,9 +325,8 @@ final class FnMusicApi {
   String deviceId = _newDeviceId();
   Future<bool>? _reloginInFlight;
 
-  
-
-  
+  /// token 续期（登录或静默重登成功）后回调，宿主用它持久化新 token。
+  void Function(String token)? onTokenRenewed;
 
   String? get token => _token;
 
@@ -356,6 +355,7 @@ final class FnMusicApi {
     _token = token;
     final d = _s(_asMap(data)['deviceId']);
     if (d.isNotEmpty) deviceId = d;
+    onTokenRenewed?.call(token);
     return token;
   }
 

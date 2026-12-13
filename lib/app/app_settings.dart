@@ -90,6 +90,11 @@ final class AppSettings {
     this.homeRecommendationTheme = false,
     this.dlnaEnabled = false,
     this.dlnaDeviceName = '',
+    this.musicUrl = '',
+    this.musicUser = '',
+    this.musicPass = '',
+    this.musicToken = '',
+    this.musicDeviceId = '',
   });
 
   final String seerrUrl;
@@ -157,6 +162,16 @@ final class AppSettings {
   /// 投屏列表里显示的名字，空字符串表示用「主机名 · Zerk Play」。
   final String dlnaDeviceName;
 
+  /// 飞牛音乐（fnOS music 服务）。与影视会话无关：音乐有自己的 userToken，
+  /// 存在这里让下次启动免登录。凭据同 xtreamAccounts 一样明文落盘。
+  final String musicUrl;
+  final String musicUser;
+  final String musicPass;
+  final String musicToken;
+  final String musicDeviceId;
+
+  bool get musicConfigured => musicUrl.trim().isNotEmpty && musicToken.trim().isNotEmpty;
+
   List<(String, String)> homeCollectionsOf(String userId) => homeCollections[userId] ?? const [];
 
   AppSettings withHomeCollections(String userId, List<(String, String)> picked) =>
@@ -211,6 +226,11 @@ final class AppSettings {
     bool? homeRecommendationTheme,
     bool? dlnaEnabled,
     String? dlnaDeviceName,
+    String? musicUrl,
+    String? musicUser,
+    String? musicPass,
+    String? musicToken,
+    String? musicDeviceId,
   }) =>
       AppSettings(
         seerrUrl: seerrUrl ?? this.seerrUrl,
@@ -244,6 +264,11 @@ final class AppSettings {
         homeRecommendationTheme: homeRecommendationTheme ?? this.homeRecommendationTheme,
         dlnaEnabled: dlnaEnabled ?? this.dlnaEnabled,
         dlnaDeviceName: dlnaDeviceName ?? this.dlnaDeviceName,
+        musicUrl: musicUrl ?? this.musicUrl,
+        musicUser: musicUser ?? this.musicUser,
+        musicPass: musicPass ?? this.musicPass,
+        musicToken: musicToken ?? this.musicToken,
+        musicDeviceId: musicDeviceId ?? this.musicDeviceId,
       );
 
   static Future<bool> exist() async => (await SharedPreferences.getInstance()).containsKey(_key);
@@ -299,6 +324,11 @@ final class AppSettings {
         homeRecommendationTheme: j['homeRecommendTheme'] as bool? ?? false,
         dlnaEnabled: j['dlnaEnabled'] as bool? ?? false,
         dlnaDeviceName: j['dlnaName'] as String? ?? '',
+        musicUrl: j['musicUrl'] as String? ?? '',
+        musicUser: j['musicUser'] as String? ?? '',
+        musicPass: j['musicPass'] as String? ?? '',
+        musicToken: j['musicToken'] as String? ?? '',
+        musicDeviceId: j['musicDeviceId'] as String? ?? '',
       );
     } catch (_) {
       return AppSettings(cardTrailers: !Host.isAndroid);
@@ -344,6 +374,11 @@ final class AppSettings {
         'homeRecommendTheme': homeRecommendationTheme,
         'dlnaEnabled': dlnaEnabled,
         'dlnaName': dlnaDeviceName,
+        'musicUrl': musicUrl,
+        'musicUser': musicUser,
+        'musicPass': musicPass,
+        'musicToken': musicToken,
+        'musicDeviceId': musicDeviceId,
       }),
     );
   }

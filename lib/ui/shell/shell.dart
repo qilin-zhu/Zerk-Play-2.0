@@ -28,6 +28,7 @@ import '../pages/fnos_collections_page.dart';
 import '../pages/fnos_home_page.dart';
 import '../pages/fnos_library_page.dart';
 import '../pages/fnos_search_page.dart';
+import '../pages/fn_music/fn_music_home_page.dart';
 import '../pages/home_page.dart';
 import '../pages/library_page.dart';
 import '../pages/live_tv_page.dart';
@@ -48,6 +49,7 @@ import '../widgets/zerk_logo.dart';
 enum ShellTab {
   search(Icons.search_rounded),
   home(Icons.home_rounded),
+  music(Icons.music_note_rounded),
   favorites(Icons.favorite_rounded),
   myList(Icons.bookmarks_rounded),
   movies(Icons.movie_rounded),
@@ -67,6 +69,7 @@ enum ShellTab {
   String label(L10n l10n) => switch (this) {
         search => l10n.search,
         home => l10n.home,
+        music => l10n.music,
         favorites => l10n.favorites,
         myList => l10n.myList,
         movies => l10n.movies,
@@ -282,6 +285,8 @@ class _ShellState extends State<Shell> {
       return [
         ShellTab.search,
         ShellTab.home,
+        // 飞牛音乐与影视会话无关：只要配了音乐服务器就出现。
+        if (s.musicConfigured) ShellTab.music,
         ShellTab.myList,
         ShellTab.favorites,
         ShellTab.movies,
@@ -299,6 +304,7 @@ class _ShellState extends State<Shell> {
         if ((t != ShellTab.discover || s.seerr != null) && (t != ShellTab.calendar || s.tmdb != null || s.seerr != null) &&
             (t != ShellTab.liveTv || s.liveTvAvailable || s.embyTvAvailable) &&
             (t != ShellTab.together || s.together.available) &&
+            (t != ShellTab.music || s.musicConfigured) &&
             ((t != ShellTab.myList && t != ShellTab.profile) || s.profiles.profile != null)) t,
     ];
   }
@@ -548,6 +554,7 @@ class _ShellState extends State<Shell> {
     if (_isFnos) {
       return switch (t) {
         ShellTab.home => const FnOsHomePage(),
+        ShellTab.music => const FnMusicHomePage(),
         ShellTab.search => const FnOsSearchPage(),
         ShellTab.myList || ShellTab.favorites => const FnOsLibraryPage(kind: FnOsLibraryKind.favorites),
         ShellTab.movies => const FnOsLibraryPage(kind: FnOsLibraryKind.movies),
@@ -559,6 +566,7 @@ class _ShellState extends State<Shell> {
     }
     return switch (t) {
       ShellTab.home => const HomePage(),
+      ShellTab.music => const FnMusicHomePage(),
       ShellTab.search => const SearchPage(),
       ShellTab.movies => const LibraryPage(kind: LibraryKind.movies),
       ShellTab.shows => const LibraryPage(kind: LibraryKind.shows),
@@ -593,6 +601,7 @@ enum _Group {
 const List<Object> _railOrder = [
   ShellTab.search,
   ShellTab.home,
+  ShellTab.music,
   ShellTab.myList,
   ShellTab.favorites,
   _Group.library,

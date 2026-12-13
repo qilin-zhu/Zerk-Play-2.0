@@ -1731,5 +1731,28 @@
     }
   },
   "dlnaCastSourceUnknown": "Cast from the network",
-  "dlnaCastBackHint": "Back ends casting"
+  "dlnaCastBackHint": "Back ends casting",
+  "music": "Music",
+  "musicConnectTitle": "Connect FnOS Music",
+  "musicConnectHint": "Enter the address of the fnOS device running FnOS Music and sign in with its music account.",
+  "musicServerRequired": "Enter the server address",
+  "musicAccountRequired": "Enter your username",
+  "musicPasswordRequired": "Enter your password",
+  "musicRecentAlbums": "Recently added",
+  "musicPlaylists": "Playlists",
+  "musicArtists": "Artists",
+  "musicFavorites": "Favourite songs",
+  "musicRecentPlayed": "Recently played",
+  "musicTrackCount": "{count} tracks",
+  "@musicTrackCount": {"placeholders": {"count": {"type": "int"}}},
+  "musicLoadFailed": "Could not load FnOS music: {error}",
+  "@musicLoadFailed": {"placeholders": {"error": {"type": "String"}}},
+  "playAll": "Play all",
+  "musicEmpty": "The music library is still empty.",
+  "lyricsMissing": "No lyrics available",
+  "musicPlay": "Play",
+  "musicPause": "Pause",
+  "musicNext": "Next track",
+  "musicPrevious": "Previous track"
+
 }

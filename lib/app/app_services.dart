@@ -28,6 +28,7 @@ import '../services/janus/janus_service.dart';
 import '../ui/core/ui_sounds.dart';
 import 'app_settings.dart';
 import '../services/dlna/dlna_service.dart';
+import '../services/fnmusic/fn_music_api.dart';
 import 'hub_link.dart';
 import 'saved_servers.dart';
 
@@ -217,6 +218,62 @@ final class AppServices extends ChangeNotifier {
 
   XtreamServer get xtream =>
       XtreamServer(_settings.xtreamUrl, [for (final (u, p) in _settings.xtreamAccounts) XtreamAccount(u, p)]);
+
+  // ------------------------------------------------------------ 飞牛音乐
+
+  /// 飞牛音乐 API。与影视会话无关：有自己的 token，音乐 tab 是否出现由它决定。
+  FnMusicApi? _music;
+  String? _musicOwner;
+
+  FnMusicApi? get music {
+    final url = _settings.musicUrl.trim();
+    if (url.isEmpty) return _music = null;
+    // 换了服务器地址就重建（base 是 final）。token/deviceId 在构建时灌进去。
+    if (_music != null && _musicOwner == url) return _music;
+    final api = FnMusicApi(baseUrl: url, log: (m) => debugPrint('[fnmusic] $m'));
+    final device = _settings.musicDeviceId.trim();
+    if (device.isNotEmpty) api.deviceId = device;
+    api.token = _settings.musicToken.trim();
+    api.onTokenRenewed = (token) {
+      // 静默重登成功：新 token 落盘，下次启动免登录。凭据来自设置里存的账号。
+      unawaited(updateSettings(_settings.copyWith(musicToken: token)));
+    };
+    _musicOwner = url;
+    return _music = api;
+  }
+
+  bool get musicSignedIn => (music?.token?.isNotEmpty ?? false);
+
+  /// 已填过服务器地址（音乐 tab 是否出现）。
+  bool get musicConfigured => _settings.musicUrl.trim().isNotEmpty;
+
+  /// 飞牛音乐登录：成功后凭据与新 token 全部落盘（与 xtreamAccounts 同样明文），
+  /// 下次启动直接用 token 恢复会话，token 失效时用存的凭据静默重登。
+  Future<void> signInMusic({required String server, required String username, required String password}) async {
+    final api = FnMusicApi(baseUrl: server, log: (m) => debugPrint('[fnmusic] $m'));
+    await api.login(username, password);
+    _music?.close();
+    _musicOwner = null;
+    await updateSettings(_settings.copyWith(
+      musicUrl: api.base,
+      musicUser: username,
+      musicPass: password,
+      musicToken: api.token ?? '',
+      musicDeviceId: api.deviceId,
+    ));
+    // settings 里带的 token 已就位，重建缓存实例。
+    _music = null;
+  }
+
+  Future<void> signOutMusic() async {
+    try {
+      await _music?.logout();
+    } catch (_) {}
+    _music?.close();
+    _music = null;
+    _musicOwner = null;
+    await updateSettings(_settings.copyWith(musicUrl: '', musicUser: '', musicPass: '', musicToken: '', musicDeviceId: ''));
+  }
 
   M3uPlaylist get playlist => M3uPlaylist(_settings.playlistUrl, _settings.playlistGuideUrl);
 
