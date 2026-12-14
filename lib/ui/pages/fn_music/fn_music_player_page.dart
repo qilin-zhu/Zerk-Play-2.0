@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart';
@@ -57,6 +58,10 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
     final id = MusicPlayer.instance.current?.id ?? '';
     if (id != _lrcFor) {
       _loadLrc();
+    } else {
+      // 同一首：收藏可能在首页悬浮条上被改过，跟队列这份对齐。
+      final fav = MusicPlayer.instance.current?.favorite;
+      if (fav != null && fav != _fav && !_favBusy) _fav = fav;
     }
     if (mounted) setState(() {});
   }
@@ -97,10 +102,14 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
     _favBusy = true;
     final next = !_fav;
     setState(() => _fav = next);
+    // 队列里那份也同步：首页悬浮条读的是 song.favorite，不同步会出现
+    // 播放页显示已收藏、悬浮条还是空心的情况。
+    MusicPlayer.instance.patchFavorite(song.id, next);
     try {
       await api.setFavorite(song.id, next);
     } catch (e) {
       if (mounted) setState(() => _fav = !next);
+      MusicPlayer.instance.patchFavorite(song.id, !next);
       debugPrint('[fnmusic] favorite failed: $e');
     }
     _favBusy = false;
@@ -121,71 +130,89 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
     final api = _api ?? AppServicesScope.read(context).music;
     final cover = api?.coverUrl(song.coverId, size: 1600) ?? '';
 
-    // 参考版式：左列大封面 + 曲名/歌手 + 进度(FLAC 徽章) + 控制行；右列歌词；
+    // 参考版式：左列方封面 + 曲名/歌手 + 进度(FLAC 徽章) + 控制行；右列歌词；
     // 背景是封面模糊延伸 + 深色 scrim（HeroAmbience）。
+    //
+    // 两列整体水平居中（`Center` + `IntrinsicWidth` 包住固定宽度的左列和
+    // 定宽歌词列），歌词文字内部仍左对齐——一味居中会让长句两端参差。
     return Scaffold(
       backgroundColor: Zc.background,
       body: Stack(fit: StackFit.expand, children: [
         if (cover.isNotEmpty) HeroAmbience(url: Uri.parse(cover), headers: api?.coverHeaders()),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(72, 32, 72, 30),
-          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            SizedBox(
-              width: 520,
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Expanded(
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(26),
-                    child: SizedBox.expand(
-                      child: cover.isEmpty
-                          ? ColoredBox(
-                              color: Zc.surfaceHigh,
-                              child: Icon(Icons.music_note_rounded, size: 140, color: Zc.textMuted))
-                          : NetImage(url: Uri.parse(cover), headers: api?.coverHeaders()),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 22),
-                Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
-                  Expanded(
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text(song.title, style: Zt.title.copyWith(fontSize: 34), maxLines: 1, overflow: TextOverflow.ellipsis),
-                      const SizedBox(height: 6),
-                      Text(song.artist,
-                          style: Zt.body.copyWith(color: Zc.textMuted), maxLines: 1, overflow: TextOverflow.ellipsis),
-                    ]),
-                  ),
-                  _roundButton(
-                    icon: _fav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                    color: _fav ? const Color(0xFFFF5A76) : Colors.white.withValues(alpha: 0.85),
-                    onSelect: _toggleFav,
-                  ),
-                ]),
-                const SizedBox(height: 20),
-                _seekRow(player, song),
-                const SizedBox(height: 8),
-                if (song.codec.isNotEmpty)
-                  Align(
-                    alignment: Alignment.topCenter,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: Colors.white.withValues(alpha: 0.2), width: 1),
+        LayoutBuilder(builder: (context, box) {
+          // 封面列宽跟随窗口高度（方图 + 文字 + 进度 + 控制行 ≈ 高 1.35 倍），
+          // 但不超过窗口宽度的一半减去间距，避免窄窗口把歌词挤没。
+          final available = box.maxHeight - 62; // 上下 padding 32 + 30
+          final maxByWidth = (box.maxWidth - 144 - 64) * 0.5;
+          final columnW = math.min(available / 1.42, maxByWidth).clamp(320.0, 620.0);
+          final lyricsW = math.min(620.0, math.max(360.0, box.maxWidth - columnW - 64 - 144));
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(72, 32, 72, 30),
+            child: Center(
+              child: Row(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                SizedBox(
+                  width: columnW,
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    // 封面必须是正方形（音乐封面是 1:1 的），用 AspectRatio 锁死，
+                    // 余量留在下方，不再让 Expanded 把方图拉成竖长方形。
+                    Center(
+                      child: AspectRatio(
+                        aspectRatio: 1,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(26),
+                          child: cover.isEmpty
+                              ? ColoredBox(
+                                  color: Zc.surfaceHigh,
+                                  child: Icon(Icons.music_note_rounded, size: 140, color: Zc.textMuted))
+                              : NetImage(url: Uri.parse(cover), headers: api?.coverHeaders()),
+                        ),
                       ),
-                      child: Text(song.codec.toUpperCase(),
-                          style: Zt.caption.copyWith(fontSize: 15, color: Colors.white70, letterSpacing: 1.2)),
                     ),
-                  ),
-                const SizedBox(height: 10),
-                _controls(l10n, player),
+                    const Spacer(),
+                    Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+                      Expanded(
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(song.title,
+                              style: Zt.title.copyWith(fontSize: 34), maxLines: 1, overflow: TextOverflow.ellipsis),
+                          const SizedBox(height: 6),
+                          Text(song.artist,
+                              style: Zt.body.copyWith(color: Zc.textMuted),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis),
+                        ]),
+                      ),
+                      _roundButton(
+                        icon: _fav ? Icons.favorite_rounded : Icons.favorite_border_rounded,                        color: _fav ? const Color(0xFFFF5A76) : Colors.white.withValues(alpha: 0.85),
+                        onSelect: _toggleFav,
+                      ),
+                    ]),
+                    const SizedBox(height: 20),
+                    _seekRow(player, song),
+                    const SizedBox(height: 8),
+                    if (song.codec.isNotEmpty)
+                      Align(
+                        alignment: Alignment.topCenter,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.white.withValues(alpha: 0.2), width: 1),
+                          ),
+                          child: Text(song.codec.toUpperCase(),
+                              style: Zt.caption.copyWith(fontSize: 15, color: Colors.white70, letterSpacing: 1.2)),
+                        ),
+                      ),
+                    const SizedBox(height: 10),
+                    _controls(l10n, player),
+                  ]),
+                ),
+                const SizedBox(width: 64),
+                SizedBox(width: lyricsW, child: _lyrics(l10n, player)),
               ]),
             ),
-            const SizedBox(width: 64),
-            Expanded(child: _lyrics(l10n, player)),
-          ]),
-        ),
+          );
+        }),
       ]),
     );
   }

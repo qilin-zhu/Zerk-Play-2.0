@@ -753,6 +753,7 @@
   "musicRecentPlayed": "Zuletzt gespielt",
   "musicTrackCount": "{count} Titel",
   "@musicTrackCount": {"placeholders": {"count": {"type": "int"}}},
+  "musicQueue": "Warteschlange",
   "musicLoadFailed": "FnOS-Musik konnte nicht geladen werden: {error}",
   "@musicLoadFailed": {"placeholders": {"error": {"type": "String"}}},
   "playAll": "Alles abspielen",

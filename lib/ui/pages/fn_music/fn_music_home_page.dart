@@ -150,28 +150,6 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     }
 
     final rows = <Widget>[];
-    if (_nowPlaying.value >= 0 && MusicPlayer.instance.active) {
-      rows.add(ValueListenableBuilder<int>(
-        valueListenable: _nowPlaying,
-        builder: (context, _, _) {
-          final player = MusicPlayer.instance;
-          final song = player.current;
-          if (song == null) return const SizedBox.shrink();
-          return Padding(
-            padding: const EdgeInsets.only(left: contentLeft, right: contentLeft, top: 20, bottom: 8),
-            child: _NowPlayingBar(
-              song: song,
-              api: _api,
-              paused: player.paused,
-              onToggle: () => unawaited(MusicPlayer.instance.toggle()),
-              onPrev: player.hasPrev ? () => unawaited(MusicPlayer.instance.previous()) : null,
-              onNext: player.hasNext ? () => unawaited(MusicPlayer.instance.next()) : null,
-              onSelect: _openPlayer,
-            ),
-          );
-        },
-      ));
-    }
     final albums = _albums;
     if (albums != null && albums.isNotEmpty) {
       rows.add(_albumRow(l10n.musicRecentAlbums, albums));
@@ -191,18 +169,87 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
 
     return ColoredBox(
       color: Zc.background,
-      child: rows.isEmpty
-          ? Center(
-              child: Column(mainAxisSize: MainAxisSize.min, children: [
-                if (_busy) const CircularProgressIndicator(strokeWidth: 3) else Text(l10n.musicEmpty, style: Zt.body),
-                const SizedBox(height: 20),
-                TvButton(label: l10n.tryAgain, icon: Icons.refresh_rounded, onSelect: _reload),
-              ]),
-            )
-          : SingleChildScrollView(
-              padding: const EdgeInsets.only(bottom: 48),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: rows),
+      child: Stack(children: [
+        Positioned.fill(
+          child: rows.isEmpty
+              ? Center(
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    if (_busy)
+                      const CircularProgressIndicator(strokeWidth: 3)
+                    else
+                      Text(l10n.musicEmpty, style: Zt.body),
+                    const SizedBox(height: 20),
+                    TvButton(label: l10n.tryAgain, icon: Icons.refresh_rounded, onSelect: _reload),
+                  ]),
+                )
+              : SingleChildScrollView(
+                  // 底部留出悬浮播放条的高度 + 呼吸空间，末行不会被压住。
+                  padding: const EdgeInsets.only(bottom: 48 + _barReserve),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: rows),
+                ),
+        ),
+        // 悬浮播放条：贴底居中、盖在内容之上，滚到哪都在。
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 18,
+          child: Center(
+            child: ValueListenableBuilder<int>(
+              valueListenable: _nowPlaying,
+              builder: (context, _, _) {
+                final player = MusicPlayer.instance;
+                final song = player.current;
+                if (song == null) return const SizedBox.shrink();
+                return ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: _barMaxW),
+                  child: _NowPlayingBar(
+                    song: song,
+                    api: _api,
+                    player: player,
+                    onToggle: () => unawaited(MusicPlayer.instance.toggle()),
+                    onPrev: player.hasPrev ? () => unawaited(MusicPlayer.instance.previous()) : null,
+                    onNext: player.hasNext ? () => unawaited(MusicPlayer.instance.next()) : null,
+                    onSeekEnd: (d) => MusicPlayer.instance.seekTo(d),
+                    onFavorite: () => unawaited(_toggleFavOf(song)),
+                    onCycleRepeat: () => MusicPlayer.instance.cycleRepeat(),
+                    onQueue: () => _openQueue(player),
+                    onSelect: _openPlayer,
+                  ),
+                );
+              },
             ),
+          ),
+        ),
+      ]),
+    );
+  }
+
+  /// 悬浮条的宽度上限与底部预留：内容区会被它盖住，滚动列表必须让出这段。
+  static const _barMaxW = 1180.0;
+  static const _barReserve = 120.0;
+
+  /// 悬浮条上的收藏：乐观更新后调服务端，失败回滚。
+  Future<void> _toggleFavOf(FnMusicSong song) async {
+    final api = AppServicesScope.read(context).music;
+    if (api == null) return;
+    final player = MusicPlayer.instance;
+    final next = !song.favorite;
+    player.patchFavorite(song.id, next);
+    try {
+      await api.setFavorite(song.id, next);
+    } catch (e) {
+      AppLog.write('[fnmusic] favorite failed: $e');
+      player.patchFavorite(song.id, !next);
+    }
+  }
+
+  /// 队列面板：底部弹出，列出当前队列并高亮正在播的那首。
+  Future<void> _openQueue(MusicPlayer player) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (context) => _QueueSheet(onPick: (i) => unawaited(player.playIndex(i))),
     );
   }
 
@@ -400,31 +447,49 @@ class _TrackChip extends StatelessWidget {
   }
 }
 
-/// 顶部常驻播放控制条：苹果「液体玻璃」质感——背景模糊 + 半透明白 + 细亮边，
-/// 悬在页面上层。左三枚圆钮（上一首/播放暂停/下一首），中段封面+曲名（点按
-/// 进播放页）。无播放时整条不出现。
-class _NowPlayingBar extends StatelessWidget {
+/// 悬浮播放条：苹果「液体玻璃」质感——背景模糊 + 半透明白 + 细亮边，
+/// 贴底居中悬浮在首页内容之上。
+///
+/// 从左到右：上一首 / 播放暂停 / 下一首 · 封面+曲名歌手（点进播放页）·
+/// 进度（贯穿底部，含两端时间）· 收藏 / 循环模式 / 队列。
+class _NowPlayingBar extends StatefulWidget {
   const _NowPlayingBar({
     required this.song,
     required this.api,
-    required this.paused,
+    required this.player,
     required this.onToggle,
     required this.onPrev,
     required this.onNext,
+    required this.onSeekEnd,
+    required this.onFavorite,
+    required this.onCycleRepeat,
+    required this.onQueue,
     required this.onSelect,
   });
 
   final FnMusicSong song;
   final FnMusicApi? api;
-  final bool paused;
+  final MusicPlayer player;
   final VoidCallback onToggle;
   final VoidCallback? onPrev;
   final VoidCallback? onNext;
+  final ValueChanged<Duration> onSeekEnd;
+  final VoidCallback onFavorite;
+  final VoidCallback onCycleRepeat;
+  final VoidCallback onQueue;
   final VoidCallback onSelect;
 
+  @override
+  State<_NowPlayingBar> createState() => _NowPlayingBarState();
+}
+
+class _NowPlayingBarState extends State<_NowPlayingBar> {
   static const _radius = BorderRadius.all(Radius.circular(999));
 
-  Widget _glassCircle({required IconData icon, required VoidCallback? onSelect, bool primary = false}) {
+  /// 拖动进度时不让 position 回写，松手才真 seek。
+  Duration? _scrubbing;
+
+  Widget _glassCircle({required IconData icon, required VoidCallback? onSelect, bool primary = false, Color? color}) {
     return TvFocusable(
       onSelect: onSelect,
       builder: (context, focused) => AnimatedContainer(
@@ -442,46 +507,74 @@ class _NowPlayingBar extends StatelessWidget {
         ),
         child: Icon(icon,
             size: primary ? 32 : 28,
-            color: focused ? Colors.white : Colors.white.withValues(alpha: 0.86)),
+            color: color ?? (focused ? Colors.white : Colors.white.withValues(alpha: 0.86))),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final song = widget.song;
+    final api = widget.api;
+    final player = widget.player;
     final cover = api?.coverUrl(song.coverId, size: 300) ?? '';
     final headers = api?.coverHeaders();
+    final duration = player.effectiveDuration > Duration.zero
+        ? player.effectiveDuration
+        : Duration(seconds: song.duration.round());
+    final raw = _scrubbing ?? player.position;
+    final position = raw < Duration.zero
+        ? Duration.zero
+        : raw > duration
+            ? duration
+            : raw;
+    final repeatIcon = switch (player.repeat) {
+      MusicRepeat.all => Icons.repeat_rounded,
+      MusicRepeat.one => Icons.repeat_one_rounded,
+      MusicRepeat.shuffle => Icons.shuffle_rounded,
+    };
+
     return ClipRRect(
       borderRadius: _radius,
       child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22, tileMode: TileMode.clamp),
+        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24, tileMode: TileMode.clamp),
         child: Container(
-          height: 84,
+          height: 88,
           decoration: BoxDecoration(
             borderRadius: _radius,
             // 液体玻璃：上亮下暗的白膜，盖在模糊出来的封面上。
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              colors: [Colors.white.withValues(alpha: 0.16), Colors.white.withValues(alpha: 0.07)],
+              colors: [Colors.white.withValues(alpha: 0.17), Colors.white.withValues(alpha: 0.07)],
             ),
             border: Border.all(color: Colors.white.withValues(alpha: 0.20), width: 1.2),
-            boxShadow: const [BoxShadow(color: Color(0x40000000), blurRadius: 28, offset: Offset(0, 10))],
+            boxShadow: const [BoxShadow(color: Color(0x40000000), blurRadius: 30, offset: Offset(0, 12))],
           ),
-          child: Row(
-            children: [
-              const SizedBox(width: 14),
-              _glassCircle(icon: Icons.skip_previous_rounded, onSelect: onPrev),
-              const SizedBox(width: 8),
-              _glassCircle(icon: paused ? Icons.play_arrow_rounded : Icons.pause_rounded, onSelect: onToggle, primary: true),
-              const SizedBox(width: 8),
-              _glassCircle(icon: Icons.skip_next_rounded, onSelect: onNext),
-              const SizedBox(width: 16),
-              Expanded(
-                child: TvFocusable(
-                  onSelect: onSelect,
-                  builder: (context, focused) => Row(
-                    children: [
+          child: Stack(children: [
+            Row(
+              children: [
+                const SizedBox(width: 14),
+                _glassCircle(icon: Icons.skip_previous_rounded, onSelect: widget.onPrev),
+                const SizedBox(width: 8),
+                _glassCircle(
+                    icon: player.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+                    onSelect: widget.onToggle,
+                    primary: true),
+                const SizedBox(width: 8),
+                _glassCircle(icon: Icons.skip_next_rounded, onSelect: widget.onNext),
+                const SizedBox(width: 18),
+                // 封面 + 曲名歌手：整块可点，进播放页。
+                TvFocusable(
+                  onSelect: widget.onSelect,
+                  builder: (context, focused) => AnimatedContainer(
+                    duration: Zm.fast,
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(16),
+                      color: focused ? Colors.white.withValues(alpha: 0.14) : Colors.transparent,
+                    ),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
                       ClipRRect(
                         borderRadius: BorderRadius.circular(14),
                         child: SizedBox(
@@ -495,7 +588,8 @@ class _NowPlayingBar extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 16),
-                      Expanded(
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 300),
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -512,15 +606,245 @@ class _NowPlayingBar extends StatelessWidget {
                           ],
                         ),
                       ),
-                      Icon(Icons.keyboard_arrow_up_rounded, size: 30, color: Colors.white.withValues(alpha: 0.7)),
-                      const SizedBox(width: 6),
-                    ],
+                    ]),
+                  ),
+                ),
+                const Spacer(),
+                // 两端时间跟着进度走；窄窗口时先被挤掉的是这段文字，不影响按钮。
+                Text(_clock(position), style: Zt.caption.copyWith(fontSize: 15, color: Colors.white60)),
+                const SizedBox(width: 8),
+                Text(_clock(duration), style: Zt.caption.copyWith(fontSize: 15, color: Colors.white38)),
+                const SizedBox(width: 12),
+                _glassCircle(
+                  icon: song.favorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                  onSelect: widget.onFavorite,
+                  color: song.favorite ? const Color(0xFFFF5A76) : null,
+                ),
+                const SizedBox(width: 8),
+                _glassCircle(icon: repeatIcon, onSelect: widget.onCycleRepeat),
+                const SizedBox(width: 8),
+                _glassCircle(icon: Icons.queue_music_rounded, onSelect: widget.onQueue),
+                const SizedBox(width: 16),
+              ],
+            ),
+            // 贯穿底部的进度条：细、贴边，拖动/点击都直接 seek。
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: _BarSeek(
+                position: position,
+                duration: duration,
+                onScrub: (d) => setState(() => _scrubbing = d),
+                onScrubEnd: (d) {
+                  setState(() => _scrubbing = null);
+                  widget.onSeekEnd(d);
+                },
+              ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  static String _clock(Duration d) {
+    final m = d.inMinutes;
+    final s = d.inSeconds % 60;
+    return '$m:${s.toString().padLeft(2, '0')}';
+  }
+}
+
+/// 播放条底部的贯穿进度条。高度只有 4px 但命中区撑到 22px，好点也好拖。
+/// 焦点用亮度表达（放大 thumb 会把细条撑破），不做 reveal。
+class _BarSeek extends StatefulWidget {
+  const _BarSeek({
+    required this.position,
+    required this.duration,
+    required this.onScrub,
+    required this.onScrubEnd,
+  });
+
+  final Duration position;
+  final Duration duration;
+  final ValueChanged<Duration> onScrub;
+  final ValueChanged<Duration> onScrubEnd;
+
+  @override
+  State<_BarSeek> createState() => _BarSeekState();
+}
+
+class _BarSeekState extends State<_BarSeek> {
+  double get _fraction => widget.duration <= Duration.zero
+      ? 0.0
+      : (widget.position.inMilliseconds / widget.duration.inMilliseconds).clamp(0.0, 1.0);
+
+  void _pick(double dx, double width, {bool end = false}) {
+    final total = widget.duration.inMilliseconds;
+    if (total <= 0 || width <= 0) return;
+    final f = (dx / width).clamp(0.0, 1.0);
+    final d = Duration(milliseconds: (f * total).round());
+    widget.onScrub(d);
+    if (end) widget.onScrubEnd(d);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return TvFocusable(
+      reveal: false,
+      onSelect: () {},
+      builder: (context, focused) => LayoutBuilder(builder: (context, box) {
+        final w = box.maxWidth;
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (d) => _pick(d.localPosition.dx, w, end: true),
+          onHorizontalDragUpdate: (d) => _pick(d.localPosition.dx, w),
+          onHorizontalDragEnd: (_) {},
+          child: SizedBox(
+            height: 22,
+            child: Stack(children: [
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Container(
+                  height: 3,
+                  color: Colors.white.withValues(alpha: focused ? 0.22 : 0.14),
+                ),
+              ),
+              Positioned(
+                left: 0,
+                bottom: 0,
+                width: (w * _fraction).clamp(0.0, w),
+                child: Container(
+                  height: 3,
+                  decoration: BoxDecoration(
+                    color: focused ? Colors.white : Colors.white.withValues(alpha: 0.85),
+                    boxShadow: focused
+                        ? [BoxShadow(color: Colors.white.withValues(alpha: 0.5), blurRadius: 10)]
+                        : null,
                   ),
                 ),
               ),
-              const SizedBox(width: 14),
-            ],
+            ]),
           ),
+        );
+      }),
+    );
+  }
+}
+
+/// 队列面板：底部弹出，列出当前队列，点一首直接跳过去。
+/// 不做长按编辑/删除——队列就是「刚才那个列表」，保持它最简单。
+class _QueueSheet extends StatelessWidget {
+  const _QueueSheet({required this.onPick});
+
+  final ValueChanged<int> onPick;
+
+  @override
+  Widget build(BuildContext context) {
+    final player = MusicPlayer.instance;
+    final api = AppServicesScope.of(context).music;
+    final songs = player.queue;
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 26, sigmaY: 26, tileMode: TileMode.clamp),
+        child: Container(
+          height: MediaQuery.of(context).size.height * 0.62,
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Colors.white.withValues(alpha: 0.14), Colors.white.withValues(alpha: 0.06)],
+            ),
+            border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.20), width: 1.2)),
+          ),
+          child: Column(children: [
+            const SizedBox(height: 14),
+            Container(
+              width: 46,
+              height: 4,
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.3),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(28, 16, 28, 12),
+              child: Row(children: [
+                Text(context.l10n.musicQueue,
+                    style: Zt.title.copyWith(fontSize: 24, color: Colors.white)),
+                const SizedBox(width: 12),
+                Text(context.l10n.musicTrackCount(songs.length),
+                    style: Zt.caption.copyWith(fontSize: 16, color: Colors.white54)),
+              ]),
+            ),
+            Expanded(
+              child: ListView.builder(
+                padding: const EdgeInsets.only(bottom: 24),
+                itemCount: songs.length,
+                itemBuilder: (context, i) {
+                  final song = songs[i];
+                  final on = i == player.index;
+                  final cover = api?.coverUrl(song.coverId, size: 200) ?? '';
+                  return TvFocusable(
+                    autofocus: on,
+                    onSelect: () => onPick(i),
+                    builder: (context, focused) => Container(
+                      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        color: focused
+                            ? Colors.white.withValues(alpha: 0.16)
+                            : on
+                                ? Colors.white.withValues(alpha: 0.07)
+                                : Colors.transparent,
+                      ),
+                      child: Row(children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: SizedBox(
+                            width: 48,
+                            height: 48,
+                            child: cover.isEmpty
+                                ? ColoredBox(
+                                    color: Zc.surfaceHigh,
+                                    child: Icon(Icons.music_note_rounded, size: 24, color: Zc.textMuted))
+                                : NetImage(url: Uri.parse(cover), width: 48, height: 48, headers: api?.coverHeaders()),
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Text(song.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Zt.label.copyWith(
+                                    fontSize: 20,
+                                    color: on ? Colors.white : Colors.white.withValues(alpha: 0.88),
+                                  )),
+                              const SizedBox(height: 2),
+                              Text(song.artist,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Zt.caption.copyWith(fontSize: 16, color: Colors.white54)),
+                            ],
+                          ),
+                        ),
+                        if (on)
+                          Icon(Icons.graphic_eq_rounded, size: 26, color: Colors.white.withValues(alpha: 0.9)),
+                      ]),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ]),
         ),
       ),
     );

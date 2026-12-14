@@ -753,6 +753,7 @@
   "musicRecentPlayed": "Reproducidas recientemente",
   "musicTrackCount": "{count} canciones",
   "@musicTrackCount": {"placeholders": {"count": {"type": "int"}}},
+  "musicQueue": "Cola",
   "musicLoadFailed": "No se pudo cargar la música de fnOS: {error}",
   "@musicLoadFailed": {"placeholders": {"error": {"type": "String"}}},
   "playAll": "Reproducir todo",

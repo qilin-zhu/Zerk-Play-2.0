@@ -1745,6 +1745,7 @@
   "musicRecentPlayed": "Recently played",
   "musicTrackCount": "{count} tracks",
   "@musicTrackCount": {"placeholders": {"count": {"type": "int"}}},
+  "musicQueue": "Queue",
   "musicLoadFailed": "Could not load FnOS music: {error}",
   "@musicLoadFailed": {"placeholders": {"error": {"type": "String"}}},
   "playAll": "Play all",

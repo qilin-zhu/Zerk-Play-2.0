@@ -849,6 +849,7 @@
   "musicRecentPlayed": "最近播放",
   "musicTrackCount": "{count} 首",
   "@musicTrackCount": {"placeholders": {"count": {"type": "int"}}},
+  "musicQueue": "播放队列",
   "musicLoadFailed": "无法加载飞牛音乐：{error}",
   "@musicLoadFailed": {"placeholders": {"error": {"type": "String"}}},
   "playAll": "播放全部",

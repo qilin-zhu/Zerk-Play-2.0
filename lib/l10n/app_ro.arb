@@ -753,6 +753,7 @@
   "musicRecentPlayed": "Redate recent",
   "musicTrackCount": "{count} piese",
   "@musicTrackCount": {"placeholders": {"count": {"type": "int"}}},
+  "musicQueue": "Coadă",
   "musicLoadFailed": "Nu s-a putut încărca muzica fnOS: {error}",
   "@musicLoadFailed": {"placeholders": {"error": {"type": "String"}}},
   "playAll": "Redă tot",

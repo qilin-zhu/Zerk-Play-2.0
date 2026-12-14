@@ -136,6 +136,27 @@ final class FnMusicSong {
   final int trackNo;
   final int discNo;
   final int createdAt;
+
+  /// 只用于本地状态回写（收藏开关），不改变服务端数据形状。
+  FnMusicSong copyWith({bool? favorite}) => FnMusicSong(
+        id: id,
+        title: title,
+        artist: artist,
+        artistId: artistId,
+        album: album,
+        albumId: albumId,
+        coverId: coverId,
+        duration: duration,
+        favorite: favorite ?? this.favorite,
+        codec: codec,
+        bitrate: bitrate,
+        sampleRate: sampleRate,
+        bitDepth: bitDepth,
+        year: year,
+        trackNo: trackNo,
+        discNo: discNo,
+        createdAt: createdAt,
+      );
 }
 
 final class FnMusicAlbum {

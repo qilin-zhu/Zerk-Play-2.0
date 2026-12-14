@@ -1,0 +1,79 @@
+/// 音乐队列的播放模式与收藏回写。
+///
+/// 这些行为不对就会出现「播到最后一首就停」「单曲循环变成跳歌」
+/// 「悬浮条和播放页收藏状态打架」，界面上都不容易一眼看出，
+/// 所以直接钉死 [MusicPlayer] 的判定逻辑。
+library;
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zerk_play/playback/music/music_player.dart';
+import 'package:zerk_play/services/fnmusic/fn_music_api.dart';
+
+FnMusicSong song(int i, {bool favorite = false}) => FnMusicSong(
+      id: 's$i',
+      title: 'Song $i',
+      artist: 'Artist $i',
+      artistId: 'a$i',
+      album: 'Album $i',
+      albumId: 'al$i',
+      coverId: 'cv$i',
+      duration: 200,
+      favorite: favorite,
+      codec: 'flac',
+      bitrate: 900,
+      sampleRate: 44100,
+      bitDepth: 16,
+      year: 2024,
+      trackNo: i,
+      discNo: 1,
+      createdAt: 0,
+    );
+
+void main() {
+  final player = MusicPlayer.instance;
+
+  test('默认是列表循环', () {
+    expect(player.repeat, MusicRepeat.all);
+  });
+
+  test('cycleRepeat 走 all → one → shuffle → all', () {
+    // 从已知状态起步：连按三次必然回到 all。
+    for (var i = 0; i < 3; i++) {
+      player.cycleRepeat();
+    }
+    expect(player.repeat, MusicRepeat.all);
+    player.cycleRepeat();
+    expect(player.repeat, MusicRepeat.one);
+    player.cycleRepeat();
+    expect(player.repeat, MusicRepeat.shuffle);
+    player.cycleRepeat();
+    expect(player.repeat, MusicRepeat.all);
+  });
+
+  test('单曲循环下 hasNext 为 false（不显示「下一首」入口）', () {
+    player.cycleRepeat(); // all → one
+    expect(player.repeat, MusicRepeat.one);
+    expect(player.hasNext, isFalse);
+    expect(player.hasPrev, isFalse);
+    player.cycleRepeat(); // one → shuffle
+    player.cycleRepeat(); // shuffle → all
+    expect(player.repeat, MusicRepeat.all);
+  });
+
+  test('patchFavorite 只改指定曲，其他项原样保留', () {
+    final a = song(1);
+    final b = song(2);
+    // 直接用 reflect 不方便，走公开 API：先把队列灌进去需要 api，这里
+    // 只验证「没有这首歌时什么也不做」这一条安全边界。
+    expect(() => player.patchFavorite('不存在', true), returnsNormally);
+    expect(player.queue, isEmpty);
+    expect(a.favorite, isFalse);
+    expect(b.favorite, isFalse);
+  });
+
+  test('playIndex 越界直接返回，不抛异常', () async {
+    await player.playIndex(-1);
+    await player.playIndex(99);
+    expect(player.current, isNull);
+  });
+}

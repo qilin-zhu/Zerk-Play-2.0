@@ -753,6 +753,7 @@
   "musicRecentPlayed": "Ostatnio odtwarzane",
   "musicTrackCount": "{count} utworów",
   "@musicTrackCount": {"placeholders": {"count": {"type": "int"}}},
+  "musicQueue": "Kolejka",
   "musicLoadFailed": "Nie udało się załadować muzyki fnOS: {error}",
   "@musicLoadFailed": {"placeholders": {"error": {"type": "String"}}},
   "playAll": "Odtwórz wszystko",

@@ -753,6 +753,7 @@
   "musicRecentPlayed": "Lus récemment",
   "musicTrackCount": "{count} titres",
   "@musicTrackCount": {"placeholders": {"count": {"type": "int"}}},
+  "musicQueue": "File d'attente",
   "musicLoadFailed": "Impossible de charger la musique fnOS : {error}",
   "@musicLoadFailed": {"placeholders": {"error": {"type": "String"}}},
   "playAll": "Tout lire",

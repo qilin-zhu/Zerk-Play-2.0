@@ -8,6 +8,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show Size;
@@ -16,8 +17,10 @@ import '../../services/fnmusic/fn_music_api.dart';
 import '../trailer/trailer_player.dart';
 import '../trailer/trailers.dart';
 
-final class MusicPlayer extends ChangeNotifier {
-  MusicPlayer._();
+/// 播放模式。默认列表循环——音乐队列跟视频不同，播到队尾回头重放才是常态。
+enum MusicRepeat { all, one, shuffle }
+
+final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
 
   static final MusicPlayer instance = MusicPlayer._();
 
@@ -27,18 +30,44 @@ final class MusicPlayer extends ChangeNotifier {
   FnMusicApi? _api;
   bool _loading = false;
   bool _failed = false;
+  MusicRepeat _repeat = MusicRepeat.all;
+  final _random = math.Random();
 
   List<FnMusicSong> get queue => _queue;
 
   int get index => _index;
 
+  /// 播放模式：列表循环 / 单曲循环 / 随机。
+  MusicRepeat get repeat => _repeat;
+
+  /// 依次切换 列表循环 → 单曲循环 → 随机 → 列表循环。
+  void cycleRepeat() {
+    _repeat = switch (_repeat) {
+      MusicRepeat.all => MusicRepeat.one,
+      MusicRepeat.one => MusicRepeat.shuffle,
+      MusicRepeat.shuffle => MusicRepeat.all,
+    };
+    notifyListeners();
+  }
+
   /// 正在播的曲子；不在放时为 null。
   FnMusicSong? get current => (_index >= 0 && _index < _queue.length) ? _queue[_index] : null;
 
-  /// 队列里还有下一首（自动连播用）。
-  bool get hasNext => _index + 1 < _queue.length;
+  /// 还能不能往下走。列表循环模式下队尾永远有下一首（回到队首）；
+  /// 随机模式下队列不止一首就能跳。
+  bool get hasNext => switch (_repeat) {
+        MusicRepeat.all => _queue.length > 1,
+        MusicRepeat.one => false,
+        MusicRepeat.shuffle => _queue.length > 1,
+      } ||
+      _index + 1 < _queue.length;
 
-  bool get hasPrev => _index > 0;
+  bool get hasPrev => switch (_repeat) {
+        MusicRepeat.all => _queue.length > 1,
+        MusicRepeat.one => false,
+        MusicRepeat.shuffle => _queue.length > 1,
+      } ||
+      _index > 0;
 
   bool get loading => _loading;
 
@@ -85,6 +114,37 @@ final class MusicPlayer extends ChangeNotifier {
     _queue = List.of(songs);
     _api = api;
     await _openAt(index);
+  }
+
+  /// 跳到队列里第 [index] 首（队列面板点选用）。切歌不动播放模式。
+  Future<void> playIndex(int index) async {
+    if (index < 0 || index >= _queue.length) return;
+    if (index == _index && current != null) {
+      // 点的是正在播的那首：当作重播，用户预期是「从头再来」。
+      await restart();
+      return;
+    }
+    await _openAt(index);
+  }
+
+  /// 把队列表项里的收藏标记同步成 [favorite]（不做服务端请求）。
+  ///
+  /// 悬浮条与播放页各自维护收藏状态，两处都会改同一首歌；让队列这份数据
+  /// 当唯一真源，另一处 build 时自然读到最新值。
+  void patchFavorite(String songId, bool favorite) {
+    var changed = false;
+    final next = <FnMusicSong>[];
+    for (final s in _queue) {
+      if (s.id == songId && s.favorite != favorite) {
+        next.add(s.copyWith(favorite: favorite));
+        changed = true;
+      } else {
+        next.add(s);
+      }
+    }
+    if (!changed) return;
+    _queue = next;
+    notifyListeners();
   }
 
   /// 从当前队列表项起播（seek/失败重试也走这里）。
@@ -145,7 +205,7 @@ final class MusicPlayer extends ChangeNotifier {
     final s = _player?.state.value;
     if (s == null) return;
     if (s.ended) {
-      unawaited(next());
+      unawaited(_autoAdvance());
     } else {
       notifyListeners();
     }
@@ -159,18 +219,63 @@ final class MusicPlayer extends ChangeNotifier {
   }
 
   Future<void> next() async {
+    if (_queue.isEmpty) return;
+    switch (_repeat) {
+      case MusicRepeat.one:
+        // 单曲循环：自动连播时才回头重放，手动点「下一首」仍然前进
+        // （用户按了按钮就是想换歌，不能卡在同一首上）。
+        break;
+      case MusicRepeat.shuffle:
+        if (_queue.length > 1) {
+          var pick = _index;
+          while (pick == _index) {
+            pick = _random.nextInt(_queue.length);
+          }
+          await _openAt(pick);
+          return;
+        }
+        break;
+      case MusicRepeat.all:
+        break;
+    }
     if (_index + 1 < _queue.length) {
       await _openAt(_index + 1);
       return;
     }
-    // 队尾：停在最后一首结尾，不再循环。
+    if (_repeat == MusicRepeat.all && _queue.length > 1) {
+      await _openAt(0);
+      return;
+    }
+    // 队尾且不循环：停在最后一首结尾。
     await _player?.stop();
     notifyListeners();
   }
 
+  /// 自动连播（ended 事件）专用：单曲循环会回头重放，其余同 [next]。
+  Future<void> _autoAdvance() async {
+    if (_repeat == MusicRepeat.one) {
+      await restart();
+      return;
+    }
+    await next();
+  }
+
   Future<void> previous() async {
+    if (_queue.isEmpty) return;
+    if (_repeat == MusicRepeat.shuffle && _queue.length > 1) {
+      var pick = _index;
+      while (pick == _index) {
+        pick = _random.nextInt(_queue.length);
+      }
+      await _openAt(pick);
+      return;
+    }
     if (_index > 0) {
       await _openAt(_index - 1);
+      return;
+    }
+    if (_repeat == MusicRepeat.all && _queue.length > 1) {
+      await _openAt(_queue.length - 1);
       return;
     }
     _player?.restart();
