@@ -14,6 +14,7 @@ import '../../theme/tokens.dart';
 import '../../widgets/common.dart';
 import '../../widgets/media_row.dart';
 import '../../widgets/net_image.dart';
+import '../../widgets/volume_control.dart';
 import 'fn_music_detail_page.dart';
 import 'fn_music_player_page.dart';
 import 'fn_music_sign_in_page.dart';
@@ -622,6 +623,9 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
                 ),
                 const SizedBox(width: 8),
                 _glassCircle(icon: repeatIcon, onSelect: widget.onCycleRepeat),
+                const SizedBox(width: 8),
+                // 音量：与播放页同一个控件，尺寸收到 54 跟圆钮齐平。
+                VolumeControl(player: player, size: 54, iconSize: 28, primary: true),
                 const SizedBox(width: 8),
                 _glassCircle(icon: Icons.queue_music_rounded, onSelect: widget.onQueue),
                 const SizedBox(width: 16),

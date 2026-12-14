@@ -13,6 +13,7 @@ import '../../focus/tv_focusable.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/hero_ambience.dart';
 import '../../widgets/net_image.dart';
+import '../../widgets/volume_control.dart';
 import 'lrc.dart';
 
 /// 音乐播放页。推到 rootNavigator 上，Back 退出后音乐继续在页面栈下面放；
@@ -152,11 +153,15 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
               child: Row(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                 SizedBox(
                   width: columnW,
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    // 封面必须是正方形（音乐封面是 1:1 的），用 AspectRatio 锁死，
-                    // 余量留在下方，不再让 Expanded 把方图拉成竖长方形。
-                    Center(
-                      child: AspectRatio(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      // 封面必须是正方形（音乐封面是 1:1 的），用 AspectRatio 锁死。
+                      // 整列贴底排列：封面 → 歌名 → 进度 → 控制行之间不留弹性空白，
+                      // 多出来的高度全部落在封面之上（`Spacer` 换成贴底对齐），
+                      // 这样封面下沿始终贴着歌名，跟参考版式一致。
+                      AspectRatio(
                         aspectRatio: 1,
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(26),
@@ -167,45 +172,46 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
                               : NetImage(url: Uri.parse(cover), headers: api?.coverHeaders()),
                         ),
                       ),
-                    ),
-                    const Spacer(),
-                    Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
-                      Expanded(
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text(song.title,
-                              style: Zt.title.copyWith(fontSize: 34), maxLines: 1, overflow: TextOverflow.ellipsis),
-                          const SizedBox(height: 6),
-                          Text(song.artist,
-                              style: Zt.body.copyWith(color: Zc.textMuted),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis),
-                        ]),
-                      ),
-                      _roundButton(
-                        icon: _fav ? Icons.favorite_rounded : Icons.favorite_border_rounded,                        color: _fav ? const Color(0xFFFF5A76) : Colors.white.withValues(alpha: 0.85),
-                        onSelect: _toggleFav,
-                      ),
-                    ]),
-                    const SizedBox(height: 20),
-                    _seekRow(player, song),
-                    const SizedBox(height: 8),
-                    if (song.codec.isNotEmpty)
-                      Align(
-                        alignment: Alignment.topCenter,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: Colors.white.withValues(alpha: 0.2), width: 1),
-                          ),
-                          child: Text(song.codec.toUpperCase(),
-                              style: Zt.caption.copyWith(fontSize: 15, color: Colors.white70, letterSpacing: 1.2)),
+                      const SizedBox(height: 22),
+                      Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+                        Expanded(
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text(song.title,
+                                style: Zt.title.copyWith(fontSize: 34), maxLines: 1, overflow: TextOverflow.ellipsis),
+                            const SizedBox(height: 6),
+                            Text(song.artist,
+                                style: Zt.body.copyWith(color: Zc.textMuted),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis),
+                          ]),
                         ),
-                      ),
-                    const SizedBox(height: 10),
-                    _controls(l10n, player),
-                  ]),
+                        _roundButton(
+                          icon: _fav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                          color: _fav ? const Color(0xFFFF5A76) : Colors.white.withValues(alpha: 0.85),
+                          onSelect: _toggleFav,
+                        ),
+                      ]),
+                      const SizedBox(height: 20),
+                      _seekRow(player, song),
+                      const SizedBox(height: 8),
+                      if (song.codec.isNotEmpty)
+                        Align(
+                          alignment: Alignment.topCenter,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: Colors.white.withValues(alpha: 0.2), width: 1),
+                            ),
+                            child: Text(song.codec.toUpperCase(),
+                                style: Zt.caption.copyWith(fontSize: 15, color: Colors.white70, letterSpacing: 1.2)),
+                          ),
+                        ),
+                      const SizedBox(height: 10),
+                      _controls(l10n, player),
+                    ],
+                  ),
                 ),
                 const SizedBox(width: 64),
                 SizedBox(width: lyricsW, child: _lyrics(l10n, player)),
@@ -325,10 +331,8 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
         onSelect: player.hasNext ? () => unawaited(MusicPlayer.instance.next()) : () {},
       ),
       const SizedBox(width: 26),
-      _roundButton(
-        icon: player.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-        onSelect: () => MusicPlayer.instance.setMuted(!player.muted),
-      ),
+      // 音量：点一下弹出竖向滑块并静音/恢复切换（见 VolumeControl）。
+      VolumeControl(player: player),
     ]);
   }
 
@@ -355,12 +359,33 @@ class _LyricsViewState extends State<_LyricsView> {
   final _controller = ScrollController();
   int _lastCurrent = -1;
 
+  /// 用户滚轮滚动时才短暂出现的滚动条；自动跟唱滚动时绝不能亮。
+  ///
+  /// Flutter 的 `Scrollbar` 挂在 `ScrollPosition` 上，`animateTo`（跟唱）
+  /// 和用户滚动走的是同一套通知，所以不能靠框架自动闪——这里显式套一个
+  /// `ScrollConfiguration` 关掉系统默认滚动条，自己按「是否用户触发」画。
+  Timer? _hideTimer;
+  bool _userScrolling = false;
+
   static const _lineH = 52.0;
 
   @override
   void dispose() {
+    _hideTimer?.cancel();
     _controller.dispose();
     super.dispose();
+  }
+
+  void _showScrollbarBriefly() {
+    _hideTimer?.cancel();
+    if (!_userScrolling) {
+      _userScrolling = true;
+      if (mounted) setState(() {});
+    }
+    _hideTimer = Timer(const Duration(milliseconds: 900), () {
+      if (!mounted) return;
+      setState(() => _userScrolling = false);
+    });
   }
 
   void _follow(int index, {bool animate = true}) {
@@ -390,44 +415,57 @@ class _LyricsViewState extends State<_LyricsView> {
         final target =
             (_controller.offset + e.scrollDelta.dy).clamp(0.0, _controller.position.maxScrollExtent);
         _controller.jumpTo(target);
+        _showScrollbarBriefly();
       },
-      child: ShaderMask(
-        shaderCallback: (rect) => const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Colors.transparent, Colors.white, Colors.white, Colors.transparent],
-          stops: [0, 0.10, 0.84, 1],
-        ).createShader(rect),
-        blendMode: BlendMode.dstIn,
-        child: ListView.builder(
-          controller: _controller,
-          itemExtent: _lineH,
-          padding: EdgeInsets.symmetric(vertical: 160, horizontal: 24),
-          itemCount: widget.lines.length,
-          itemBuilder: (context, i) {
-            final on = i == widget.current;
-            return GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => widget.player.seekTo(widget.lines[i].time),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: AnimatedDefaultTextStyle(
-                  duration: Zm.normal,
-                  curve: Zm.curve,
-                  style: (on ? Zt.title : Zt.body).copyWith(
-                    fontSize: on ? 30 : 24,
-                    color: on ? Colors.white : Colors.white.withValues(alpha: 0.42),
-                    height: 1.2,
+      child: ScrollConfiguration(
+        // 关掉桌面端「滚动就闪一下」的默认滚动条，换成下面自己控制的那一个。
+        behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+        child: ShaderMask(
+          shaderCallback: (rect) => const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Colors.transparent, Colors.white, Colors.white, Colors.transparent],
+            stops: [0, 0.10, 0.84, 1],
+          ).createShader(rect),
+          blendMode: BlendMode.dstIn,
+          child: RawScrollbar(
+            controller: _controller,
+            // 只有用户滚动时才显示；跟唱自动滚动完全不亮。
+            thumbVisibility: _userScrolling,
+            thickness: 6,
+            radius: const Radius.circular(3),
+            thumbColor: Colors.white.withValues(alpha: 0.26),
+            child: ListView.builder(
+              controller: _controller,
+              itemExtent: _lineH,
+              padding: EdgeInsets.symmetric(vertical: 160, horizontal: 24),
+              itemCount: widget.lines.length,
+              itemBuilder: (context, i) {
+                final on = i == widget.current;
+                return GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => widget.player.seekTo(widget.lines[i].time),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: AnimatedDefaultTextStyle(
+                      duration: Zm.normal,
+                      curve: Zm.curve,
+                      style: (on ? Zt.title : Zt.body).copyWith(
+                        fontSize: on ? 30 : 24,
+                        color: on ? Colors.white : Colors.white.withValues(alpha: 0.42),
+                        height: 1.2,
+                      ),
+                      child: Text(
+                        widget.lines[i].text.isEmpty ? '···' : widget.lines[i].text,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                   ),
-                  child: Text(
-                    widget.lines[i].text.isEmpty ? '···' : widget.lines[i].text,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ),
-            );
-          },
+                );
+              },
+            ),
+          ),
         ),
       ),
     );

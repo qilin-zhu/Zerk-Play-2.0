@@ -89,10 +89,20 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
 
   bool get muted => _player?.state.value.muted ?? false;
 
+  /// 0.0–1.0，与 [muted] 独立。静音时调音量会自动解除静音。
+  double get volume => _player?.state.value.volume ?? 1.0;
+
   void setMuted(bool value) {
     final player = _player;
     if (player == null) return;
     player.setMuted(value);
+    notifyListeners();
+  }
+
+  void setVolume(double value) {
+    final player = _player;
+    if (player == null) return;
+    player.setVolume(value.clamp(0.0, 1.0));
     notifyListeners();
   }
 

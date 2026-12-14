@@ -14,6 +14,7 @@ final class TrailerState {
     this.ended = false,
     this.failed = false,
     this.muted = true,
+    this.volume = 1.0,
     this.position = Duration.zero,
     this.duration = Duration.zero,
   });
@@ -27,6 +28,9 @@ final class TrailerState {
   final bool ended;
   final bool failed;
   final bool muted;
+
+  /// 0.0–1.0。与 [muted] 相互独立：静音不改这个值，取消静音后回到原音量。
+  final double volume;
   final Duration position;
   final Duration duration;
 
@@ -37,6 +41,7 @@ final class TrailerState {
     bool? ended,
     bool? failed,
     bool? muted,
+    double? volume,
     Duration? position,
     Duration? duration,
   }) =>
@@ -47,6 +52,7 @@ final class TrailerState {
         ended: ended ?? this.ended,
         failed: failed ?? this.failed,
         muted: muted ?? this.muted,
+        volume: volume ?? this.volume,
         position: position ?? this.position,
         duration: duration ?? this.duration,
       );
@@ -80,6 +86,9 @@ abstract class TrailerPlayer {
   Future<bool> open(TrailerStream trailer, {required bool muted});
 
   void setMuted(bool muted);
+
+  /// 0.0–1.0。静音状态下调用它应当顺带解除静音（用户调音量就是想听见）。
+  void setVolume(double volume);
   void setPaused(bool paused);
   void seekBy(Duration offset);
   void restart();

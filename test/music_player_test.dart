@@ -76,4 +76,14 @@ void main() {
     await player.playIndex(99);
     expect(player.current, isNull);
   });
+
+  test('没有播放内核时音量读写安全，不抛异常', () {
+    // 播放器还没创建（首曲未起播），setVolume 走空实现，UI 拖动不该崩。
+    expect(() => player.setVolume(0.5), returnsNormally);
+    expect(() => player.setVolume(-1), returnsNormally);
+    expect(() => player.setVolume(2), returnsNormally);
+    expect(() => player.setMuted(true), returnsNormally);
+    // 没有内核时回落到满音量，滑块不会显示成 0。
+    expect(player.volume, 1.0);
+  });
 }

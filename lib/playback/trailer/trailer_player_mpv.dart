@@ -106,6 +106,16 @@ final class _MpvTrailerPlayer extends TrailerPlayer {
   }
 
   @override
+  void setVolume(double volume) {
+    final v = volume.clamp(0.0, 1.0);
+    // mpv 的 volume 是 0–100 的百分比字符串。
+    _mpv.setProperty('volume', (v * 100).toStringAsFixed(1));
+    // 调音量视为「想听见」：顺手解除静音，否则滑块动了却还是没声音。
+    if (v > 0) _mpv.setProperty('mute', 'no');
+    _state.value = _state.value.copyWith(volume: v, muted: v <= 0 ? true : false);
+  }
+
+  @override
   void setPaused(bool paused) => _mpv.setProperty('pause', paused ? 'yes' : 'no');
 
   @override

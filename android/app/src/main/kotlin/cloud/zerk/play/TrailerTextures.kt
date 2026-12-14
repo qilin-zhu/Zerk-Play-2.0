@@ -63,6 +63,11 @@ class TrailerTextures(
                     call.argument<Boolean>("muted") != false,
                 )
                 "muted" -> trailer.player.volume = if (call.argument<Boolean>("muted") == true) 0f else 1f
+                "volume" -> {
+                    // 0.0–1.0 的线性音量。Dart 侧已经 clamp 过，这里再兜一次底。
+                    val v = (call.argument<Number>("volume") ?: 1.0).toFloat().coerceIn(0f, 1f)
+                    trailer.player.volume = v
+                }
                 "paused" -> trailer.player.playWhenReady = call.argument<Boolean>("paused") != true
                 "seekBy" -> trailer.player.let {
                     it.seekTo((it.currentPosition + (call.argument<Number>("ms") ?: 0).toLong()).coerceAtLeast(0))

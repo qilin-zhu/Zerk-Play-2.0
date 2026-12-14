@@ -94,6 +94,13 @@ final class _AndroidTrailerPlayer extends TrailerPlayer {
   }
 
   @override
+  void setVolume(double volume) {
+    final v = volume.clamp(0.0, 1.0);
+    unawaited(_call('volume', {'volume': v}));
+    _state.value = _state.value.copyWith(volume: v, muted: v <= 0 ? true : false);
+  }
+
+  @override
   void setPaused(bool paused) => unawaited(_call('paused', {'paused': paused}));
 
   @override
