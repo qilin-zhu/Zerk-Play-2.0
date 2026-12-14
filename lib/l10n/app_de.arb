@@ -761,6 +761,7 @@
   "musicPlay": "Abspielen",
   "musicPause": "Pause",
   "musicNext": "Nächster Titel",
-  "musicPrevious": "Vorheriger Titel"
+  "musicPrevious": "Vorheriger Titel",
+  "musicNowPlaying": "Wird abgespielt"
 
 }

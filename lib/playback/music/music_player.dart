@@ -58,6 +58,23 @@ final class MusicPlayer extends ChangeNotifier {
 
   bool get paused => _player?.state.value.paused ?? true;
 
+  bool get muted => _player?.state.value.muted ?? false;
+
+  void setMuted(bool value) {
+    final player = _player;
+    if (player == null) return;
+    player.setMuted(value);
+    notifyListeners();
+  }
+
+  /// 重播当前曲（从头开始）。
+  Future<void> restart() async {
+    final player = _player;
+    if (player == null || _loading) return;
+    player.restart();
+    notifyListeners();
+  }
+
   /// 播放页/首页角标用它判断要不要显示入口。
   bool get active => current != null;
 

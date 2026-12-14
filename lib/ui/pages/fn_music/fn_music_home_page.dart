@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show ImageFilter, TileMode;
 
 import 'package:flutter/material.dart';
 
@@ -158,7 +159,15 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
           if (song == null) return const SizedBox.shrink();
           return Padding(
             padding: const EdgeInsets.only(left: contentLeft, right: contentLeft, top: 20, bottom: 8),
-            child: _NowPlayingChip(song: song, paused: player.paused, onSelect: _openPlayer),
+            child: _NowPlayingBar(
+              song: song,
+              api: _api,
+              paused: player.paused,
+              onToggle: () => unawaited(MusicPlayer.instance.toggle()),
+              onPrev: player.hasPrev ? () => unawaited(MusicPlayer.instance.previous()) : null,
+              onNext: player.hasNext ? () => unawaited(MusicPlayer.instance.next()) : null,
+              onSelect: _openPlayer,
+            ),
           );
         },
       ));
@@ -391,36 +400,128 @@ class _TrackChip extends StatelessWidget {
   }
 }
 
-class _NowPlayingChip extends StatelessWidget {
-  const _NowPlayingChip({required this.song, required this.paused, required this.onSelect});
+/// 顶部常驻播放控制条：苹果「液体玻璃」质感——背景模糊 + 半透明白 + 细亮边，
+/// 悬在页面上层。左三枚圆钮（上一首/播放暂停/下一首），中段封面+曲名（点按
+/// 进播放页）。无播放时整条不出现。
+class _NowPlayingBar extends StatelessWidget {
+  const _NowPlayingBar({
+    required this.song,
+    required this.api,
+    required this.paused,
+    required this.onToggle,
+    required this.onPrev,
+    required this.onNext,
+    required this.onSelect,
+  });
 
   final FnMusicSong song;
+  final FnMusicApi? api;
   final bool paused;
+  final VoidCallback onToggle;
+  final VoidCallback? onPrev;
+  final VoidCallback? onNext;
   final VoidCallback onSelect;
 
-  @override
-  Widget build(BuildContext context) {
+  static const _radius = BorderRadius.all(Radius.circular(999));
+
+  Widget _glassCircle({required IconData icon, required VoidCallback? onSelect, bool primary = false}) {
     return TvFocusable(
       onSelect: onSelect,
       builder: (context, focused) => AnimatedContainer(
         duration: Zm.fast,
-        height: 56,
-        padding: const EdgeInsets.symmetric(horizontal: 22),
+        width: 54,
+        height: 54,
         decoration: BoxDecoration(
-          color: focused ? Colors.white.withValues(alpha: 0.16) : Colors.white.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(28),
+          shape: BoxShape.circle,
+          color: focused
+              ? Colors.white.withValues(alpha: 0.30)
+              : primary
+                  ? Colors.white.withValues(alpha: 0.18)
+                  : Colors.white.withValues(alpha: 0.08),
+          border: Border.all(color: Colors.white.withValues(alpha: focused ? 0.55 : 0.16), width: 1.2),
         ),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(paused ? Icons.pause_circle_outline_rounded : Icons.play_circle_fill_rounded,
-              size: 28, color: Zc.accent),
-          const SizedBox(width: 12),
-          Flexible(
-            child: Text('${song.title} — ${song.artist}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Zt.label.copyWith(fontSize: 20, color: focused ? Colors.white : Zc.text)),
+        child: Icon(icon,
+            size: primary ? 32 : 28,
+            color: focused ? Colors.white : Colors.white.withValues(alpha: 0.86)),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cover = api?.coverUrl(song.coverId, size: 300) ?? '';
+    final headers = api?.coverHeaders();
+    return ClipRRect(
+      borderRadius: _radius,
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22, tileMode: TileMode.clamp),
+        child: Container(
+          height: 84,
+          decoration: BoxDecoration(
+            borderRadius: _radius,
+            // 液体玻璃：上亮下暗的白膜，盖在模糊出来的封面上。
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Colors.white.withValues(alpha: 0.16), Colors.white.withValues(alpha: 0.07)],
+            ),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.20), width: 1.2),
+            boxShadow: const [BoxShadow(color: Color(0x40000000), blurRadius: 28, offset: Offset(0, 10))],
           ),
-        ]),
+          child: Row(
+            children: [
+              const SizedBox(width: 14),
+              _glassCircle(icon: Icons.skip_previous_rounded, onSelect: onPrev),
+              const SizedBox(width: 8),
+              _glassCircle(icon: paused ? Icons.play_arrow_rounded : Icons.pause_rounded, onSelect: onToggle, primary: true),
+              const SizedBox(width: 8),
+              _glassCircle(icon: Icons.skip_next_rounded, onSelect: onNext),
+              const SizedBox(width: 16),
+              Expanded(
+                child: TvFocusable(
+                  onSelect: onSelect,
+                  builder: (context, focused) => Row(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(14),
+                        child: SizedBox(
+                          width: 56,
+                          height: 56,
+                          child: cover.isEmpty
+                              ? ColoredBox(
+                                  color: Colors.white12,
+                                  child: Icon(Icons.music_note_rounded, size: 28, color: Colors.white70))
+                              : NetImage(url: Uri.parse(cover), headers: headers, width: 56, height: 56),
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(song.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Zt.label.copyWith(fontSize: 22, color: Colors.white)),
+                            const SizedBox(height: 3),
+                            Text(song.artist,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Zt.caption.copyWith(fontSize: 16, color: Colors.white70)),
+                          ],
+                        ),
+                      ),
+                      Icon(Icons.keyboard_arrow_up_rounded, size: 30, color: Colors.white.withValues(alpha: 0.7)),
+                      const SizedBox(width: 6),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+            ],
+          ),
+        ),
       ),
     );
   }

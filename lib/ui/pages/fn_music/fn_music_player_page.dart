@@ -10,7 +10,6 @@ import '../../../playback/music/music_player.dart';
 import '../../../services/fnmusic/fn_music_api.dart';
 import '../../focus/tv_focusable.dart';
 import '../../theme/tokens.dart';
-import '../../widgets/common.dart';
 import '../../widgets/hero_ambience.dart';
 import '../../widgets/net_image.dart';
 import 'lrc.dart';
@@ -33,6 +32,10 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
   String? _lrcError;
   bool _lrcBusy = false;
   FnMusicApi? _api;
+
+  /// 收藏状态：跟当前曲走，乐观更新（服务端成功后才落）。
+  bool _fav = false;
+  bool _favBusy = false;
 
   /// 进度条手动 seek 时暂停跟随真实 position，避免拖动中被 position 回写抖回去。
   Duration? _scrubbing;
@@ -63,6 +66,7 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
     _lrcFor = song?.id ?? '';
     _lrc = const [];
     _lrcError = null;
+    _fav = song?.favorite ?? false;
     if (_lrcFor.isEmpty) return;
     _lrcBusy = true;
     if (mounted) setState(() {});
@@ -86,6 +90,22 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
 
   void _toggle() => unawaited(MusicPlayer.instance.toggle());
 
+  Future<void> _toggleFav() async {
+    final api = _api ?? AppServicesScope.read(context).music;
+    final song = MusicPlayer.instance.current;
+    if (api == null || song == null || _favBusy) return;
+    _favBusy = true;
+    final next = !_fav;
+    setState(() => _fav = next);
+    try {
+      await api.setFavorite(song.id, next);
+    } catch (e) {
+      if (mounted) setState(() => _fav = !next);
+      debugPrint('[fnmusic] favorite failed: $e');
+    }
+    _favBusy = false;
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
@@ -101,54 +121,69 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
     final api = _api ?? AppServicesScope.read(context).music;
     final cover = api?.coverUrl(song.coverId, size: 1600) ?? '';
 
+    // 参考版式：左列大封面 + 曲名/歌手 + 进度(FLAC 徽章) + 控制行；右列歌词；
+    // 背景是封面模糊延伸 + 深色 scrim（HeroAmbience）。
     return Scaffold(
       backgroundColor: Zc.background,
       body: Stack(fit: StackFit.expand, children: [
         if (cover.isNotEmpty) HeroAmbience(url: Uri.parse(cover), headers: api?.coverHeaders()),
         Padding(
-          padding: const EdgeInsets.fromLTRB(64, 24, 64, 20),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(song.title, style: Zt.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  const SizedBox(height: 6),
-                  Text('${song.artist} · ${song.album}',
-                      style: Zt.body.copyWith(color: Zc.textMuted),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis),
-                ]),
-              ),
-              if (song.bitrate > 0 || song.sampleRate > 0)
-                Text(
-                  [
-                    if (song.bitrate > 0) '${song.bitrate}kbps',
-                    if (song.sampleRate > 0) '${(song.sampleRate / 1000).toStringAsFixed(1)}kHz',
-                    if (song.codec.isNotEmpty) song.codec,
-                  ].join(' · '),
-                  style: Zt.caption.copyWith(color: Zc.textMuted),
-                ),
-            ]),
-            const SizedBox(height: 20),
-            Expanded(
-              child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(22),
-                  child: SizedBox(
-                    width: 420,
-                    child: cover.isEmpty
-                        ? ColoredBox(
-                            color: Zc.surfaceHigh,
-                            child: Icon(Icons.music_note_rounded, size: 120, color: Zc.textMuted))
-                        : NetImage(url: Uri.parse(cover), headers: api?.coverHeaders()),
+          padding: const EdgeInsets.fromLTRB(72, 32, 72, 30),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            SizedBox(
+              width: 520,
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(26),
+                    child: SizedBox.expand(
+                      child: cover.isEmpty
+                          ? ColoredBox(
+                              color: Zc.surfaceHigh,
+                              child: Icon(Icons.music_note_rounded, size: 140, color: Zc.textMuted))
+                          : NetImage(url: Uri.parse(cover), headers: api?.coverHeaders()),
+                    ),
                   ),
                 ),
-                const SizedBox(width: 44),
-                Expanded(child: _lyrics(l10n, player)),
+                const SizedBox(height: 22),
+                Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(song.title, style: Zt.title.copyWith(fontSize: 34), maxLines: 1, overflow: TextOverflow.ellipsis),
+                      const SizedBox(height: 6),
+                      Text(song.artist,
+                          style: Zt.body.copyWith(color: Zc.textMuted), maxLines: 1, overflow: TextOverflow.ellipsis),
+                    ]),
+                  ),
+                  _roundButton(
+                    icon: _fav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                    color: _fav ? const Color(0xFFFF5A76) : Colors.white.withValues(alpha: 0.85),
+                    onSelect: _toggleFav,
+                  ),
+                ]),
+                const SizedBox(height: 20),
+                _seekRow(player, song),
+                const SizedBox(height: 8),
+                if (song.codec.isNotEmpty)
+                  Align(
+                    alignment: Alignment.topCenter,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.2), width: 1),
+                      ),
+                      child: Text(song.codec.toUpperCase(),
+                          style: Zt.caption.copyWith(fontSize: 15, color: Colors.white70, letterSpacing: 1.2)),
+                    ),
+                  ),
+                const SizedBox(height: 10),
+                _controls(l10n, player),
               ]),
             ),
-            const SizedBox(height: 12),
-            _controls(context, player),
+            const SizedBox(width: 64),
+            Expanded(child: _lyrics(l10n, player)),
           ]),
         ),
       ]),
@@ -169,11 +204,28 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
     return _LyricsView(lines: _lrc, current: current, player: player);
   }
 
-  // ---- 控制条 --------------------------------------------------------------
+  // ---- 进度与控制 -----------------------------------------------------------
 
-  Widget _controls(BuildContext context, MusicPlayer player) {
-    final l10n = context.l10n;
-    final song = player.current!;
+  /// 圆形玻璃按钮（收藏/重播/静音这类次级动作）。
+  Widget _roundButton({required IconData icon, Color? color, required VoidCallback onSelect}) {
+    return TvFocusable(
+      onSelect: onSelect,
+      builder: (context, focused) => AnimatedContainer(
+        duration: Zm.fast,
+        width: 56,
+        height: 56,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: focused ? Colors.white.withValues(alpha: 0.18) : Colors.white.withValues(alpha: 0.06),
+          border: Border.all(color: Colors.white.withValues(alpha: focused ? 0.5 : 0.16), width: 1.2),
+        ),
+        child: Icon(icon, size: 26, color: color ?? (focused ? Colors.white : Colors.white70)),
+      ),
+    );
+  }
+
+  /// 进度行：0:48 ——— 4:24，Left/Right 在进度条上逐秒。
+  Widget _seekRow(MusicPlayer player, FnMusicSong song) {
     final duration = player.effectiveDuration > Duration.zero
         ? player.effectiveDuration
         : Duration(seconds: song.duration.round());
@@ -183,52 +235,73 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
         : raw > duration
             ? duration
             : raw;
-    return Column(mainAxisSize: MainAxisSize.min, children: [
-      Row(children: [
-        Text(_clock(position), style: Zt.caption.copyWith(fontSize: 20, color: Zc.textMuted)),
-        const SizedBox(width: 16),
-        Expanded(
-          child: _SeekBar(
-            position: position,
-            duration: duration,
-            onScrub: (d) {
-              _scrubbing = d;
-              if (mounted) setState(() {});
-            },
-            onScrubEnd: (d) {
-              _scrubbing = null;
-              player.seekTo(d);
-            },
+    return Row(children: [
+      Text(_clock(position), style: Zt.caption.copyWith(fontSize: 18, color: Colors.white70)),
+      const SizedBox(width: 14),
+      Expanded(
+        child: _SeekBar(
+          position: position,
+          duration: duration,
+          onScrub: (d) {
+            _scrubbing = d;
+            if (mounted) setState(() {});
+          },
+          onScrubEnd: (d) {
+            _scrubbing = null;
+            player.seekTo(d);
+          },
+        ),
+      ),
+      const SizedBox(width: 14),
+      Text(_clock(duration), style: Zt.caption.copyWith(fontSize: 18, color: Colors.white70)),
+    ]);
+  }
+
+  /// 底部控制行：重播 / 上一首 / 播放暂停（大圆钮）/ 下一首 / 静音。
+  Widget _controls(L10n l10n, MusicPlayer player) {
+    return Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+      _roundButton(
+        icon: Icons.replay_rounded,
+        onSelect: () => unawaited(MusicPlayer.instance.restart()),
+      ),
+      const SizedBox(width: 26),
+      _roundButton(
+        icon: Icons.skip_previous_rounded,
+        onSelect: player.hasPrev ? () => unawaited(MusicPlayer.instance.previous()) : () {},
+      ),
+      const SizedBox(width: 26),
+      TvFocusable(
+        autofocus: true,
+        onSelect: _toggle,
+        builder: (context, focused) => AnimatedContainer(
+          duration: Zm.fast,
+          width: 104,
+          height: 104,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: focused ? Colors.white : Colors.white.withValues(alpha: 0.14),
+            border: Border.all(color: Colors.white.withValues(alpha: focused ? 1 : 0.22), width: 1.6),
+            boxShadow: focused
+                ? [BoxShadow(color: Colors.white.withValues(alpha: 0.28), blurRadius: 30, offset: Offset(0, 6))]
+                : const [BoxShadow(color: Color(0x33000000), blurRadius: 20, offset: Offset(0, 8))],
+          ),
+          child: Icon(
+            player.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+            size: 56,
+            color: focused ? Zc.background : Colors.white,
           ),
         ),
-        const SizedBox(width: 16),
-        Text(_clock(duration), style: Zt.caption.copyWith(fontSize: 20, color: Zc.textMuted)),
-      ]),
-      const SizedBox(height: 10),
-      Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-        TvButton(
-          label: l10n.musicPrevious,
-          icon: Icons.skip_previous_rounded,
-          compact: true,
-          onSelect: player.hasPrev ? () => MusicPlayer.instance.previous() : null,
-        ),
-        const SizedBox(width: 20),
-        TvButton(
-          label: player.paused ? l10n.musicPlay : l10n.musicPause,
-          icon: player.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
-          primary: true,
-          compact: true,
-          autofocus: true,
-          onSelect: _toggle,
-        ),
-        const SizedBox(width: 20),
-        TvButton(
-          label: l10n.musicNext,
-          icon: Icons.skip_next_rounded,
-          compact: true,
-          onSelect: player.hasNext ? () => MusicPlayer.instance.next() : null,
-        ),
-      ]),
+      ),
+      const SizedBox(width: 26),
+      _roundButton(
+        icon: Icons.skip_next_rounded,
+        onSelect: player.hasNext ? () => unawaited(MusicPlayer.instance.next()) : () {},
+      ),
+      const SizedBox(width: 26),
+      _roundButton(
+        icon: player.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+        onSelect: () => MusicPlayer.instance.setMuted(!player.muted),
+      ),
     ]);
   }
 

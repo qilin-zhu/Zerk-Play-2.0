@@ -7,6 +7,7 @@ import '../../app/app_services.dart';
 import '../../app/saved_servers.dart';
 import '../../core/emby/server_kind.dart';
 import '../../l10n/l10n.dart';
+import '../../playback/music/music_player.dart';
 import '../focus/focus_zone.dart';
 import '../focus/tv_focusable.dart';
 import '../theme/tokens.dart';
@@ -23,6 +24,7 @@ class ServerMenuPanel extends StatefulWidget {
     required this.currentKey,
     required this.onClose,
     required this.onAdd,
+    required this.onOpenMusic,
     this.width = 460,
     this.height = 720,
   });
@@ -36,6 +38,9 @@ class ServerMenuPanel extends StatefulWidget {
 
   /// Opens the manual sign-in form in "add server" mode.
   final VoidCallback onAdd;
+
+  /// Closes the menu and lands on the FnOS music tab.
+  final VoidCallback onOpenMusic;
 
   final double width;
   final double height;
@@ -194,6 +199,12 @@ class _ServerMenuPanelState extends State<ServerMenuPanel> {
                           ),
                   ),
                   const SizedBox(height: 14),
+                  // 飞牛音乐不是媒体服务器会话，是挂在同一菜单下的独立服务：
+                  // 配置过才出现，点击切到音乐 tab（不占用侧栏位）。
+                  if (AppServicesScope.read(context).musicConfigured) ...[
+                    _MusicRow(onSelect: widget.onOpenMusic),
+                    const SizedBox(height: 14),
+                  ],
                   TvFocusable(
                     onSelect: widget.onAdd,
                     builder: (context, focused) => AnimatedContainer(
@@ -370,6 +381,89 @@ class _ServerRow extends StatelessWidget {
     if (days <= 0) return l10n.serversWatchedToday;
     if (days == 1) return l10n.serversWatchedYesterday;
     return l10n.serversWatchedDaysAgo(days);
+  }
+}
+
+/// 飞牛音乐服务行：与服务器行同版式，副标题是地址 host · 音乐账号。
+class _MusicRow extends StatelessWidget {
+  const _MusicRow({required this.onSelect});
+
+  final VoidCallback onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final services = AppServicesScope.read(context);
+    final host = Uri.tryParse(services.settings.musicUrl.trim())?.host ?? '';
+    final user = services.settings.musicUser.trim();
+    final playing = MusicPlayer.instance.active && MusicPlayer.instance.current != null;
+    return TvFocusable(
+      onSelect: onSelect,
+      builder: (context, focused) => AnimatedContainer(
+        duration: Zm.fast,
+        height: 92,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: BoxDecoration(
+          color: focused ? Colors.white.withValues(alpha: 0.11) : Colors.transparent,
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 54,
+              height: 54,
+              alignment: Alignment.center,
+              child: Image.asset(
+                'assets/servers/fnmusic.png',
+                width: 54,
+                height: 54,
+                fit: BoxFit.contain,
+                filterQuality: FilterQuality.medium,
+              ),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text('飞牛音乐',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Zt.label.copyWith(fontSize: 22, fontWeight: FontWeight.w700)),
+                      ),
+                      if (playing) ...[
+                        const SizedBox(width: 10),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: Zc.accent.withValues(alpha: 0.22),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Text(context.l10n.musicNowPlaying,
+                              style: Zt.caption.copyWith(fontSize: 14, color: Zc.accentSoft)),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    [if (host.isNotEmpty) host, if (user.isNotEmpty) user].join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Zt.caption.copyWith(fontSize: 16),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Icon(Icons.play_circle_outline_rounded, size: 30, color: Zc.textMuted),
+          ],
+        ),
+      ),
+    );
   }
 }
 

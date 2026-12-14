@@ -857,6 +857,7 @@
   "musicPlay": "播放",
   "musicPause": "暂停",
   "musicNext": "下一首",
-  "musicPrevious": "上一首"
+  "musicPrevious": "上一首",
+  "musicNowPlaying": "正在播放"
 
 }

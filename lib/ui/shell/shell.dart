@@ -388,6 +388,12 @@ class _ShellState extends State<Shell> {
     setState(() => _menuOpen = true);
   }
 
+  /// 服务器菜单里的「飞牛音乐」行：关菜单、切到音乐 tab。
+  void _openMusic() {
+    _closeMenu();
+    _select(ShellTab.music);
+  }
+
   void _closeMenu({bool restoreFocus = true}) {
     if (!_menuOpen) return;
     setState(() => _menuOpen = false);
@@ -539,6 +545,7 @@ class _ShellState extends State<Shell> {
                       height: panelHeight,
                       onClose: _closeMenu,
                       onAdd: _addServer,
+                      onOpenMusic: _openMusic,
                     ),
                   ),
                 ],
@@ -601,7 +608,7 @@ enum _Group {
 const List<Object> _railOrder = [
   ShellTab.search,
   ShellTab.home,
-  ShellTab.music,
+  // music 不占侧栏位：入口在服务器菜单的「飞牛音乐」行。
   ShellTab.myList,
   ShellTab.favorites,
   _Group.library,

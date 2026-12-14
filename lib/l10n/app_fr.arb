@@ -761,6 +761,7 @@
   "musicPlay": "Lire",
   "musicPause": "Pause",
   "musicNext": "Titre suivant",
-  "musicPrevious": "Titre précédent"
+  "musicPrevious": "Titre précédent",
+  "musicNowPlaying": "Lecture en cours"
 
 }

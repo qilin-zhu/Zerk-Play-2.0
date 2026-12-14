@@ -78,11 +78,14 @@ class NetImageProvider extends ImageProvider<NetImageProvider> {
       other is NetImageProvider &&
       other.url == url &&
       other.decodeWidth == decodeWidth &&
-      other.headers == headers &&
+      // headers 必须按内容比较：调用方（coverHeaders() 等）每次 build 都造新
+      // Map，按实例比较会让 provider 永不相等 → 图像缓存失效 → 每次父级
+      // setState（播放页的进度 tick）背景图重新拉取淡入，即「背景闪烁」。
+      mapEquals(other.headers, headers) &&
       other.attempt == attempt;
 
   @override
-  int get hashCode => Object.hash(url, decodeWidth, headers, attempt);
+  int get hashCode => Object.hash(url, decodeWidth, headers?.length, attempt);
 }
 
 /// Network image with a retry policy.
@@ -137,7 +140,7 @@ class _NetImageState extends State<NetImage> {
   @override
   void didUpdateWidget(covariant NetImage old) {
     super.didUpdateWidget(old);
-    if (old.url != widget.url || old.headers != widget.headers) {
+    if (old.url != widget.url || !mapEquals(old.headers, widget.headers)) {
       _retry?.cancel();
       _retry = null;
       _attempt = 0;

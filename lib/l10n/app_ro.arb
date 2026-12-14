@@ -761,6 +761,7 @@
   "musicPlay": "Redare",
   "musicPause": "Pauză",
   "musicNext": "Următoarea piesă",
-  "musicPrevious": "Piesa anterioară"
+  "musicPrevious": "Piesa anterioară",
+  "musicNowPlaying": "Se redă acum"
 
 }

@@ -761,6 +761,7 @@
   "musicPlay": "Odtwórz",
   "musicPause": "Pauza",
   "musicNext": "Następny utwór",
-  "musicPrevious": "Poprzedni utwór"
+  "musicPrevious": "Poprzedni utwór",
+  "musicNowPlaying": "Odtwarzanie"
 
 }
