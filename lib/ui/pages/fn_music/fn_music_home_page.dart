@@ -16,9 +16,11 @@ import '../../widgets/media_row.dart';
 import '../../widgets/net_image.dart';
 import '../../widgets/volume_control.dart';
 import 'fn_music_detail_page.dart';
+import 'fn_music_library_page.dart';
 import 'fn_music_player_page.dart';
 import 'fn_music_sign_in_page.dart';
 import 'lrc.dart';
+import 'music_entry_card.dart';
 
 /// 飞牛音乐首页：纵向一列 MediaRow（专辑/歌单/歌手/喜欢的歌曲/最近播放）。
 ///
@@ -160,6 +162,49 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   void _openPlayer() => Navigator.of(context, rootNavigator: true)
       .push(tvRoute(const FnMusicPlayerPage(), name: 'fnmusic:player'));
 
+  void _openLibrary(FnMusicLibraryKind kind) =>
+      Navigator.of(context).push(tvRoute(FnMusicLibraryPage(kind: kind), name: 'fnmusic:library:${kind.name}'));
+
+  /// 漫游：服务端 roam-start 给一首当前曲，再把它当队列播起来并进播放页。
+  Future<void> _playRoam() async {
+    final api = AppServicesScope.read(context).music;
+    if (api == null) return;
+    final roam = await api.roamStart();
+    if (!mounted) return;
+    if (roam == null) {
+      AppLog.write('[fnmusic] roam-start returned nothing');
+      return;
+    }
+    await _playAll([roam.current]);
+  }
+
+  /// 收藏页的「立即播放」：拉一份收藏直接起播。
+  Future<void> _playFavorites() async {
+    final api = AppServicesScope.read(context).music;
+    if (api == null) return;
+    final songs = await _step(() => api.favorites().then((l) => l.take(100).toList()));
+    if (!mounted || songs == null || songs.isEmpty) return;
+    await _playAll(songs);
+  }
+
+  /// 最近播放页的「立即播放」。
+  Future<void> _playRecent() async {
+    final api = AppServicesScope.read(context).music;
+    if (api == null) return;
+    final songs = await _step(() => api.recentPlayed(size: 100));
+    if (!mounted || songs == null || songs.isEmpty) return;
+    await _playAll(songs);
+  }
+
+  /// 最近添加页的「立即播放」：按创建时间倒序取最新 100 首。
+  Future<void> _playRecentlyAdded() async {
+    final api = AppServicesScope.read(context).music;
+    if (api == null) return;
+    final songs = await _step(api.songs);
+    if (!mounted || songs == null || songs.isEmpty) return;
+    await _playAll(songs.take(100).toList());
+  }
+
   // ---- build ---------------------------------------------------------------
 
   @override
@@ -185,6 +230,13 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     // 的在线歌单） → 喜欢的歌曲 → 最近添加（专辑）。各行互不依赖，只有
     // 数据到了才出现；还在拉的行不占位，所以某行灰掉时其余行顺次上移。
     final rows = <Widget>[];
+    // 顶部四入口（网页版首页同款）：漫游 / 收藏 / 最近播放 / 最近添加。
+    // 漫游卡的封面拼贴取「最近添加」那批专辑的封面（首页本来就拉了）。
+    final mosaic = <String>[
+      for (final a in _albums ?? const <FnMusicAlbum>[])
+        if (a.coverId.isNotEmpty) _api.coverUrl(a.coverId, size: 300),
+    ];
+    rows.add(_entryRow(mosaic));
     final recent = _recent;
     if (recent != null && recent.isNotEmpty) rows.add(_trackRow(l10n.musicRecentPlayed, recent));
     final playlists = _playlists
@@ -291,6 +343,83 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   }
 
   static const _cardW = 190.0;
+
+  /// 入口行：四等分列，gap 16（对齐网页 grid-cols-4 gap-4 pt-3）。
+  Widget _entryRow(List<String> mosaic) {
+    final l10n = context.l10n;
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: contentLeft),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: _entrySlot(
+                MusicEntryCard(
+                  title: l10n.musicRoam,
+                  icon: Icons.explore_rounded,
+                  variant: null,
+                  mosaicUrls: mosaic,
+                  mosaicHeaders: _api.coverHeaders(),
+                  onSelect: () => unawaited(_playRoam()),
+                ),
+              ),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: _entrySlot(
+                MusicEntryCard(
+                  title: l10n.musicFavorites,
+                  icon: Icons.favorite_rounded,
+                  variant: MusicCardVariant.favorites,
+                  onSelect: () => _openLibrary(FnMusicLibraryKind.favorites),
+                  onPlay: () => unawaited(_playFavorites()),
+                ),
+              ),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: _entrySlot(
+                MusicEntryCard(
+                  title: l10n.musicRecentPlayed,
+                  icon: Icons.schedule_rounded,
+                  variant: MusicCardVariant.recent,
+                  onSelect: () => _openLibrary(FnMusicLibraryKind.recent),
+                  onPlay: () => unawaited(_playRecent()),
+                ),
+              ),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: _entrySlot(
+                MusicEntryCard(
+                  title: l10n.musicRecentAlbums,
+                  icon: Icons.access_time_filled_rounded,
+                  variant: MusicCardVariant.recentlyAdded,
+                  onSelect: () => _openLibrary(FnMusicLibraryKind.albums),
+                  onPlay: () => unawaited(_playRecentlyAdded()),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 卡片按列宽等比（224:240），上限 240（对齐网页的 padding-top:min(89.55%, 240px)）。
+  Widget _entrySlot(Widget card) => LayoutBuilder(
+        builder: (context, constraints) {
+          final w = constraints.maxWidth;
+          final h = (w * 240 / 224).clamp(120.0, 240.0);
+          return SizedBox(
+            width: w,
+            height: h,
+            child: card,
+          );
+        },
+      );
 
   Widget _albumRow(String title, List<FnMusicAlbum> items) => MediaRow(
         title: title,

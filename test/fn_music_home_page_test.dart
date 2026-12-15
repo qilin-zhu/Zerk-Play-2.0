@@ -137,13 +137,52 @@ void main() {
     await _pumpApp(tester, services, const FnMusicHomePage());
     await tester.pumpAndSettle();
 
-    final recent = tester.getTopLeft(find.text('最近播放')).dy;
-    final playlists = tester.getTopLeft(find.text('歌单')).dy;
-    final favorites = tester.getTopLeft(find.text('喜欢的歌曲')).dy;
-    final albums = tester.getTopLeft(find.text('最近添加')).dy;
+    // 入口卡与行标题同名（「最近播放」「最近添加」），取行标题那份：
+    // 行标题字号 26，入口卡标签 15。
+    double rowTitleY(String label) => tester
+        .getTopLeft(find.byWidgetPredicate(
+          (w) => w is Text && w.data == label && (w.style?.fontSize ?? 0) >= 26,
+        ))
+        .dy;
+    final recent = rowTitleY('最近播放');
+    final playlists = rowTitleY('歌单');
+    final favorites = rowTitleY('喜欢的歌曲');
+    final albums = rowTitleY('最近添加');
     expect(recent, lessThan(playlists));
     expect(playlists, lessThan(favorites));
     expect(favorites, lessThan(albums));
+    await _drain(tester);
+  });
+
+  testWidgets('首页顶部四入口：漫游 / 收藏 / 最近播放 / 最近添加', (tester) async {
+    final backend = FakeBackend(_lrc);
+    final services = await _services(backend);
+    await _pumpApp(tester, services, const FnMusicHomePage());
+    await tester.pumpAndSettle();
+    final l10n = L10n.of(tester.element(find.byType(FnMusicHomePage)));
+
+    for (final label in ['漫游', l10n.musicFavorites, l10n.musicRecentPlayed, l10n.musicRecentAlbums]) {
+      expect(
+        find.byWidgetPredicate((w) => w is Text && w.data == label && (w.style?.fontSize ?? 0) == 15),
+        findsOneWidget,
+        reason: '入口卡标签 $label 应该在首页顶部出现',
+      );
+    }
+    // 四张卡横排：中心点 y 相同，x 递增。
+    Offset centerOf(String label) => tester.getCenter(
+          find.byWidgetPredicate((w) => w is Text && w.data == label && (w.style?.fontSize ?? 0) == 15),
+        );
+    final roam = centerOf('漫游');
+    final fav = centerOf(l10n.musicFavorites);
+    final recent = centerOf(l10n.musicRecentPlayed);
+    final added = centerOf(l10n.musicRecentAlbums);
+    // 有卡被聚焦放大（scale 1.04），文字中心会略偏；同一行即可。
+    expect((roam.dy - fav.dy).abs(), lessThan(20));
+    expect((fav.dy - recent.dy).abs(), lessThan(20));
+    expect((recent.dy - added.dy).abs(), lessThan(20));
+    expect(roam.dx, lessThan(fav.dx));
+    expect(fav.dx, lessThan(recent.dx));
+    expect(recent.dx, lessThan(added.dx));
     await _drain(tester);
   });
 

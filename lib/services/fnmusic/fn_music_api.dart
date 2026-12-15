@@ -330,6 +330,22 @@ FnMusicPlaylist mapFnMusicPlaylist(Object? json) {
 
 // -------------------------------------------------------------- 客户端
 
+/// 漫游接口的一次返回：当前曲 + 下一首候选 + roamId（下次请求要带回）。
+class FnMusicRoam {
+  const FnMusicRoam({required this.current, required this.roamId, this.next});
+
+  final FnMusicSong current;
+  final String roamId;
+  final FnMusicRoamEntry? next;
+}
+
+class FnMusicRoamEntry {
+  const FnMusicRoamEntry({required this.song, required this.roamId});
+
+  final FnMusicSong song;
+  final String roamId;
+}
+
 final class FnMusicException implements Exception {
   const FnMusicException(this.code, this.message);
 
@@ -556,6 +572,45 @@ final class FnMusicApi {
   Future<List<FnMusicSong>> recentPlayed({int size = 100}) async {
     final data = await get('/api/v1/play-history/list', query: {'page': '1', 'size': '$size'});
     return _listOf(data, mapFnMusicSong);
+  }
+
+  /// 漫游模式起步：服务端返回一首「current」与上一首/下一首的候选。
+  /// 网页版以 `deviceId` 标识设备，返回 `{current: {track, roamId}, next, previous}`。
+  Future<FnMusicRoam?> roamStart({String? deviceId}) => _roam('/api/v1/track/roam-start', {'deviceId': deviceId ?? _device});
+
+  /// 漫游下一首。relativeRoamId 是服务端上次返回的 roamId。
+  Future<FnMusicRoam?> roamNext(String relativeRoamId) =>
+      _roam('/api/v1/track/roam-next', {'deviceId': _device, 'relativeRoamId': relativeRoamId});
+
+  /// 漫游上一首。
+  Future<FnMusicRoam?> roamPrevious(String relativeRoamId) =>
+      _roam('/api/v1/track/roam-previous', {'deviceId': _device, 'relativeRoamId': relativeRoamId});
+
+  /// 设备标识：网页版每次会话随机生成并复用；这里写死一个进程内常量即可，
+  /// 服务端只当它是「同一台设备」的标签。
+  static const _device = 'zerk-play';
+
+  Future<FnMusicRoam?> _roam(String path, Map<String, String> query) async {
+    try {
+      final data = await _call('GET', path, query: query);
+      if (data is! Map) return null;
+      final cur = data['current'];
+      if (cur is! Map) return null;
+      final track = cur['track'];
+      if (track is! Map) return null;
+      return FnMusicRoam(
+        current: mapFnMusicSong(track),
+        roamId: cur['roamId']?.toString() ?? '',
+        next: data['next'] is Map
+            ? FnMusicRoamEntry(
+                song: mapFnMusicSong((data['next'] as Map)['track'] as Map),
+                roamId: (data['next'] as Map)['roamId']?.toString() ?? '',
+              )
+            : null,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<List<FnMusicSong>> artistSongs(String id, {int size = 200}) async {

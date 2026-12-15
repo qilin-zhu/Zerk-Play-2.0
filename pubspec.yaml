@@ -1,7 +1,7 @@
 name: zerk_play
 description: Emby / Jellyfin client with *seerr requests.
 publish_to: 'none'
-version: 2.10.62+114
+version: 2.10.63+115
 
 environment:
   sdk: ^3.13.0
@@ -33,6 +33,8 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   generate: true
+  shaders:
+    - shaders/paper_flow.frag
   assets:
     - assets/mpv/
     - assets/mpv/fonts/
