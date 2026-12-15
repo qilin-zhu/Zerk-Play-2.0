@@ -23,6 +23,7 @@ class VolumeControl extends StatefulWidget {
     this.size = 56,
     this.iconSize = 26,
     this.primary = false,
+    this.enabled = true,
   });
 
   final MusicPlayer player;
@@ -31,6 +32,9 @@ class VolumeControl extends StatefulWidget {
 
   /// 悬浮条用「玻璃圆胶囊」尺寸，播放页用实心圆钮，样式差异靠它区分。
   final bool primary;
+
+  /// false 时置灰且不响应鼠标/焦点（首页悬浮条没歌在放时的状态）。
+  final bool enabled;
 
   @override
   State<VolumeControl> createState() => _VolumeControlState();
@@ -61,6 +65,8 @@ class _VolumeControlState extends State<VolumeControl> {
 
   void _toggleMute() {
     final p = widget.player;
+    // 没歌在放时播放内核可能还是空的：setMuted 直接忽略，别让按钮看起来像坏了。
+    if (!widget.enabled) return;
     p.setMuted(!p.muted);
   }
 
@@ -95,8 +101,23 @@ class _VolumeControlState extends State<VolumeControl> {
   Widget build(BuildContext context) {
     final player = widget.player;
     final s = widget.size;
+    if (!widget.enabled) {
+      return SizedBox(
+        width: s,
+        height: s,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: Colors.white.withValues(alpha: 0.03),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.07), width: 1.2),
+          ),
+          child: Icon(_icon, size: widget.iconSize, color: Colors.white.withValues(alpha: 0.25)),
+        ),
+      );
+    }
     return MouseRegion(
       onEnter: (_) {
+        if (!widget.enabled) return;
         _cancelClose();
         if (!_open) setState(() => _open = true);
       },

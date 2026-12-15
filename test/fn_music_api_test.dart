@@ -403,6 +403,14 @@ void main() {
           if (request.url.path.endsWith('search/album')) {
             return ok({'list': [], 'total': 0});
           }
+          if (request.url.path.endsWith('search/playlist')) {
+            return ok({
+              'list': [
+                {'guid': 'pl1', 'name': '周杰伦精选', 'coverId': 'track_pl1', 'trackCount': 30, 'isDaily': true},
+              ],
+              'total': 1,
+            });
+          }
           return ok({'list': [], 'total': 0});
         },
       );
@@ -410,6 +418,54 @@ void main() {
       expect(r.songs, hasLength(1));
       expect(r.albums, isEmpty);
       expect(r.artists, isEmpty);
+      expect(r.playlists, hasLength(1));
+      expect(r.playlists.first.isDaily, isTrue);
+    });
+
+    test('search 歌单接口挂了不影响歌曲结果', () async {
+      final api = makeApi(
+        base: 'http://nas:5666',
+        handler: (request) async {
+          if (request.url.path.endsWith('search/track')) {
+            return ok({'list': [songJson], 'total': 1});
+          }
+          if (request.url.path.endsWith('search/playlist')) {
+            return http.Response('server error', 500);
+          }
+          return ok({'list': [], 'total': 0});
+        },
+      );
+      final r = await api.search('晴天');
+      expect(r.songs, hasLength(1));
+      expect(r.playlists, isEmpty);
+    });
+
+    test('playlists 全量翻页并解析 isDaily', () async {
+      final api = makeApi(
+        base: 'http://nas:5666',
+        handler: (request) async {
+          final page = request.url.queryParameters['page'];
+          if (page == '1') {
+            return ok({
+              'list': [
+                {'guid': 'p1', 'name': '每日推荐', 'coverId': 'track_p1', 'trackCount': 20, 'isDaily': true},
+              ],
+              'total': 2,
+            });
+          }
+          return ok({
+            'list': [
+              {'guid': 'p2', 'name': '我建的', 'coverId': 'playlist_p2', 'trackCount': 3},
+            ],
+            'total': 2,
+          });
+        },
+      );
+      final list = await api.playlists();
+      expect(list.map((p) => p.id), ['p1', 'p2']);
+      expect(list[0].isDaily, isTrue);
+      expect(list[1].isDaily, isFalse);
+      expect(list[1].coverId, 'playlist_p2');
     });
 
     test('lyric 取第一个非空条目；全空或出错返回空串', () async {

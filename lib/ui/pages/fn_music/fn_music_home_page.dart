@@ -33,8 +33,10 @@ class FnMusicHomePage extends StatefulWidget {
 
 class _FnMusicHomePageState extends State<FnMusicHomePage> {
   List<FnMusicAlbum>? _albums;
+
+  /// 网页版首页的歌单区块读的就是服务端这几条在线歌单（每日推荐 / 猜你喜欢 /
+  /// 热门推荐 / 榜单，带 isDaily 标记）。
   List<FnMusicPlaylist>? _playlists;
-  List<FnMusicArtist>? _artists;
   List<FnMusicSong>? _favorites;
   List<FnMusicSong>? _recent;
   String? _error;
@@ -76,9 +78,6 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     final playlists = await _step(api.playlists);
     if (!mounted) return;
     setState(() => _playlists = playlists);
-    final artists = await _step(() => api.artists());
-    if (!mounted) return;
-    setState(() => _artists = artists);
     final favorites = await _step(() => api.favorites().then((l) => l.take(30).toList()));
     if (!mounted) return;
     setState(() => _favorites = favorites);
@@ -120,9 +119,6 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   void _openAlbum(FnMusicAlbum a) =>
       Navigator.of(context).push(tvRoute(FnMusicDetailPage.album(a), name: 'fnmusic:album:${a.id}'));
 
-  void _openArtist(FnMusicArtist a) =>
-      Navigator.of(context).push(tvRoute(FnMusicDetailPage.artist(a), name: 'fnmusic:artist:${a.id}'));
-
   void _openPlaylist(FnMusicPlaylist p) =>
       Navigator.of(context).push(tvRoute(FnMusicDetailPage.playlist(p), name: 'fnmusic:playlist:${p.id}'));
 
@@ -157,10 +153,10 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     } else if (_busy) {
       rows.add(const SkeletonRow(cardWidth: _cardW, cardHeight: _cardW + 64));
     }
-    final playlists = _playlists;
+    final playlists = _playlists
+        ?.where((p) => p.isDaily)
+        .toList();
     if (playlists != null && playlists.isNotEmpty) rows.add(_playlistRow(playlists));
-    final artists = _artists;
-    if (artists != null && artists.isNotEmpty) rows.add(_artistRow(artists));
     final favorites = _favorites;
     if (favorites != null && favorites.isNotEmpty) {
       rows.add(_trackRow(l10n.musicFavorites, favorites));
@@ -200,21 +196,20 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
               builder: (context, _, _) {
                 final player = MusicPlayer.instance;
                 final song = player.current;
-                if (song == null) return const SizedBox.shrink();
                 return ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: _barMaxW),
                   child: _NowPlayingBar(
                     song: song,
                     api: _api,
                     player: player,
-                    onToggle: () => unawaited(MusicPlayer.instance.toggle()),
-                    onPrev: player.hasPrev ? () => unawaited(MusicPlayer.instance.previous()) : null,
-                    onNext: player.hasNext ? () => unawaited(MusicPlayer.instance.next()) : null,
+                    onToggle: song == null ? null : () => unawaited(MusicPlayer.instance.toggle()),
+                    onPrev: song != null && player.hasPrev ? () => unawaited(MusicPlayer.instance.previous()) : null,
+                    onNext: song != null && player.hasNext ? () => unawaited(MusicPlayer.instance.next()) : null,
                     onSeekEnd: (d) => MusicPlayer.instance.seekTo(d),
-                    onFavorite: () => unawaited(_toggleFavOf(song)),
+                    onFavorite: song == null ? null : () => unawaited(_toggleFavOf(song)),
                     onCycleRepeat: () => MusicPlayer.instance.cycleRepeat(),
                     onQueue: () => _openQueue(player),
-                    onSelect: _openPlayer,
+                    onSelect: song == null ? null : _openPlayer,
                   ),
                 );
               },
@@ -282,27 +277,10 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
           child: _SquareCard(
             title: items[i].name,
             subtitle: context.l10n.musicTrackCount(items[i].trackCount),
-            coverUrl: '',
+            coverUrl: _api.coverUrl(items[i].coverId, size: 600),
             headers: _api.coverHeaders(),
             icon: Icons.queue_music_rounded,
             onSelect: () => _openPlaylist(items[i]),
-          ),
-        ),
-      );
-
-  Widget _artistRow(List<FnMusicArtist> items) => MediaRow(
-        title: context.l10n.musicArtists,
-        height: _cardW + 76,
-        itemCount: items.length,
-        itemBuilder: (context, i) => Padding(
-          padding: const EdgeInsets.only(top: 14),
-          child: _SquareCard(
-            title: items[i].name,
-            subtitle: context.l10n.musicTrackCount(items[i].trackCount),
-            coverUrl: _api.coverUrl(items[i].coverId, size: 600),
-            headers: _api.coverHeaders(),
-            round: true,
-            onSelect: () => _openArtist(items[i]),
           ),
         ),
       );
@@ -323,8 +301,7 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
       );
 }
 
-/// 方形封面卡（专辑/歌单/歌手）。歌单自带 coverId 不可用（服务端形状如此），
-/// 传空串时画一个图标占位。
+/// 方形封面卡（专辑/歌单）。coverId 为空时画一个图标占位。
 class _SquareCard extends StatelessWidget {
   const _SquareCard({
     required this.title,
@@ -333,7 +310,6 @@ class _SquareCard extends StatelessWidget {
     required this.headers,
     required this.onSelect,
     this.icon,
-    this.round = false,
     this.autofocus = false,
   });
 
@@ -343,7 +319,6 @@ class _SquareCard extends StatelessWidget {
   final Map<String, String> headers;
   final VoidCallback onSelect;
   final IconData? icon;
-  final bool round;
   final bool autofocus;
 
   @override
@@ -360,7 +335,7 @@ class _SquareCard extends StatelessWidget {
           width: w,
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
             ClipRRect(
-              borderRadius: BorderRadius.circular(round ? w / 2 : 14),
+              borderRadius: BorderRadius.circular(14),
               child: SizedBox(
                 width: w,
                 height: w,
@@ -449,10 +424,11 @@ class _TrackChip extends StatelessWidget {
 }
 
 /// 悬浮播放条：苹果「液体玻璃」质感——背景模糊 + 半透明白 + 细亮边，
-/// 贴底居中悬浮在首页内容之上。
+/// 贴底居中悬浮在首页内容之上，**始终显示**：没有正在播放的歌时只把信息
+/// 区留空、各按钮置灰，控制栏不会随播放状态出现/消失。
 ///
 /// 从左到右：上一首 / 播放暂停 / 下一首 · 封面+曲名歌手（点进播放页）·
-/// 进度（贯穿底部，含两端时间）· 收藏 / 循环模式 / 队列。
+/// 进度（贯穿底部，含两端时间）· 收藏 / 循环模式 / 音量 / 队列。
 class _NowPlayingBar extends StatefulWidget {
   const _NowPlayingBar({
     required this.song,
@@ -468,17 +444,18 @@ class _NowPlayingBar extends StatefulWidget {
     required this.onSelect,
   });
 
-  final FnMusicSong song;
+  /// 当前曲；队列为空时为 null（控制栏仍在，只是不可操作）。
+  final FnMusicSong? song;
   final FnMusicApi? api;
   final MusicPlayer player;
-  final VoidCallback onToggle;
+  final VoidCallback? onToggle;
   final VoidCallback? onPrev;
   final VoidCallback? onNext;
   final ValueChanged<Duration> onSeekEnd;
-  final VoidCallback onFavorite;
+  final VoidCallback? onFavorite;
   final VoidCallback onCycleRepeat;
   final VoidCallback onQueue;
-  final VoidCallback onSelect;
+  final VoidCallback? onSelect;
 
   @override
   State<_NowPlayingBar> createState() => _NowPlayingBarState();
@@ -490,25 +467,30 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
   /// 拖动进度时不让 position 回写，松手才真 seek。
   Duration? _scrubbing;
 
-  Widget _glassCircle({required IconData icon, required VoidCallback? onSelect, bool primary = false, Color? color}) {
+  Widget _glassCircle({required IconData icon, required VoidCallback? onSelect, bool primary = false, Color? color, bool enabled = true}) {
     return TvFocusable(
-      onSelect: onSelect,
+      onSelect: enabled ? (onSelect ?? () {}) : null,
       builder: (context, focused) => AnimatedContainer(
         duration: Zm.fast,
         width: 54,
         height: 54,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          color: focused
-              ? Colors.white.withValues(alpha: 0.30)
-              : primary
-                  ? Colors.white.withValues(alpha: 0.18)
-                  : Colors.white.withValues(alpha: 0.08),
-          border: Border.all(color: Colors.white.withValues(alpha: focused ? 0.55 : 0.16), width: 1.2),
+          color: !enabled
+              ? Colors.white.withValues(alpha: 0.03)
+              : focused
+                  ? Colors.white.withValues(alpha: 0.30)
+                  : primary
+                      ? Colors.white.withValues(alpha: 0.18)
+                      : Colors.white.withValues(alpha: 0.08),
+          border: Border.all(
+              color: Colors.white.withValues(alpha: !enabled ? 0.07 : focused ? 0.55 : 0.16), width: 1.2),
         ),
         child: Icon(icon,
             size: primary ? 32 : 28,
-            color: color ?? (focused ? Colors.white : Colors.white.withValues(alpha: 0.86))),
+            color: !enabled
+                ? Colors.white.withValues(alpha: 0.25)
+                : color ?? (focused ? Colors.white : Colors.white.withValues(alpha: 0.86))),
       ),
     );
   }
@@ -516,13 +498,16 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
   @override
   Widget build(BuildContext context) {
     final song = widget.song;
+    final hasSong = song != null;
     final api = widget.api;
     final player = widget.player;
-    final cover = api?.coverUrl(song.coverId, size: 300) ?? '';
+    final cover = song == null ? '' : api?.coverUrl(song.coverId, size: 300) ?? '';
     final headers = api?.coverHeaders();
-    final duration = player.effectiveDuration > Duration.zero
-        ? player.effectiveDuration
-        : Duration(seconds: song.duration.round());
+    final duration = song == null
+        ? Duration.zero
+        : player.effectiveDuration > Duration.zero
+            ? player.effectiveDuration
+            : Duration(seconds: song.duration.round());
     final raw = _scrubbing ?? player.position;
     final position = raw < Duration.zero
         ? Duration.zero
@@ -556,16 +541,19 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
             Row(
               children: [
                 const SizedBox(width: 14),
-                _glassCircle(icon: Icons.skip_previous_rounded, onSelect: widget.onPrev),
+                _glassCircle(
+                    icon: Icons.skip_previous_rounded, onSelect: widget.onPrev, enabled: hasSong && widget.onPrev != null),
                 const SizedBox(width: 8),
                 _glassCircle(
-                    icon: player.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+                    icon: !hasSong ? Icons.play_arrow_rounded : player.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
                     onSelect: widget.onToggle,
+                    enabled: hasSong && widget.onToggle != null,
                     primary: true),
                 const SizedBox(width: 8),
-                _glassCircle(icon: Icons.skip_next_rounded, onSelect: widget.onNext),
+                _glassCircle(
+                    icon: Icons.skip_next_rounded, onSelect: widget.onNext, enabled: hasSong && widget.onNext != null),
                 const SizedBox(width: 18),
-                // 封面 + 曲名歌手：整块可点，进播放页。
+                // 封面 + 曲名歌手：整块可点，进播放页；没歌时留空位保持布局稳定。
                 TvFocusable(
                   onSelect: widget.onSelect,
                   builder: (context, focused) => AnimatedContainer(
@@ -573,7 +561,7 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(16),
-                      color: focused ? Colors.white.withValues(alpha: 0.14) : Colors.transparent,
+                      color: focused && hasSong ? Colors.white.withValues(alpha: 0.14) : Colors.transparent,
                     ),
                     child: Row(mainAxisSize: MainAxisSize.min, children: [
                       ClipRRect(
@@ -581,11 +569,15 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
                         child: SizedBox(
                           width: 56,
                           height: 56,
-                          child: cover.isEmpty
+                          child: !hasSong
                               ? ColoredBox(
-                                  color: Colors.white12,
-                                  child: Icon(Icons.music_note_rounded, size: 28, color: Colors.white70))
-                              : NetImage(url: Uri.parse(cover), headers: headers, width: 56, height: 56),
+                                  color: Colors.white.withValues(alpha: 0.06),
+                                  child: Icon(Icons.music_note_rounded, size: 28, color: Colors.white24))
+                              : cover.isEmpty
+                                  ? ColoredBox(
+                                      color: Colors.white12,
+                                      child: Icon(Icons.music_note_rounded, size: 28, color: Colors.white70))
+                                  : NetImage(url: Uri.parse(cover), headers: headers, width: 56, height: 56),
                         ),
                       ),
                       const SizedBox(width: 16),
@@ -595,15 +587,15 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
                           mainAxisAlignment: MainAxisAlignment.center,
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(song.title,
+                            Text(song?.title ?? '',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: Zt.label.copyWith(fontSize: 22, color: Colors.white)),
+                                style: Zt.label.copyWith(fontSize: 22, color: hasSong ? Colors.white : Colors.white24)),
                             const SizedBox(height: 3),
-                            Text(song.artist,
+                            Text(song?.artist ?? '',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: Zt.caption.copyWith(fontSize: 16, color: Colors.white70)),
+                                style: Zt.caption.copyWith(fontSize: 16, color: hasSong ? Colors.white70 : Colors.white24)),
                           ],
                         ),
                       ),
@@ -617,17 +609,18 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
                 Text(_clock(duration), style: Zt.caption.copyWith(fontSize: 15, color: Colors.white38)),
                 const SizedBox(width: 12),
                 _glassCircle(
-                  icon: song.favorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                  icon: song?.favorite == true ? Icons.favorite_rounded : Icons.favorite_border_rounded,
                   onSelect: widget.onFavorite,
-                  color: song.favorite ? const Color(0xFFFF5A76) : null,
+                  enabled: hasSong && widget.onFavorite != null,
+                  color: song?.favorite == true ? const Color(0xFFFF5A76) : null,
                 ),
                 const SizedBox(width: 8),
                 _glassCircle(icon: repeatIcon, onSelect: widget.onCycleRepeat),
                 const SizedBox(width: 8),
-                // 音量：与播放页同一个控件，尺寸收到 54 跟圆钮齐平。
-                VolumeControl(player: player, size: 54, iconSize: 28, primary: true),
+                // 音量：与播放页同一个控件，尺寸收到 54 跟圆钮齐平；没歌时置灰。
+                VolumeControl(player: player, size: 54, iconSize: 28, primary: true, enabled: hasSong),
                 const SizedBox(width: 8),
-                _glassCircle(icon: Icons.queue_music_rounded, onSelect: widget.onQueue),
+                _glassCircle(icon: Icons.queue_music_rounded, onSelect: hasSong ? widget.onQueue : null, enabled: hasSong),
                 const SizedBox(width: 16),
               ],
             ),

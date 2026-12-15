@@ -70,6 +70,9 @@ class _FnMusicLibraryPageState extends State<FnMusicLibraryPage> {
 
   FnMusicApi get _api => AppServicesScope.read(context).music!;
 
+  /// build 里拿接口对象用可空版：未登录时 render 分支不应抛空判。
+  FnMusicApi? get _musicApi => AppServicesScope.read(context).music;
+
   @override
   void initState() {
     super.initState();
@@ -239,13 +242,14 @@ class _FnMusicLibraryPageState extends State<FnMusicLibraryPage> {
       case FnMusicLibraryKind.playlists:
         final playlists = _playlists ?? const <FnMusicPlaylist>[];
         if (playlists.isEmpty) return _empty(l10n);
+        final api = _musicApi;
         return _grid(
           count: playlists.length,
           builder: (i) => _SquareCard(
             title: playlists[i].name,
             subtitle: l10n.musicTrackCount(playlists[i].trackCount),
-            coverUrl: '',
-            headers: const {},
+            coverUrl: api?.coverUrl(playlists[i].coverId, size: 600) ?? '',
+            headers: api?.coverHeaders() ?? const {},
             icon: Icons.queue_music_rounded,
             autofocus: i == 0,
             onSelect: () => _openPlaylist(playlists[i]),

@@ -137,6 +137,32 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
     await _openAt(index);
   }
 
+  /// 测试钩子：直接给队列塞一首歌并把「起播时刻」重置，绕过真实播放内核。
+  @visibleForTesting
+  void debugSeedQueue(List<FnMusicSong> songs, {int index = 0, FnMusicApi? api}) {
+    _queue = List.of(songs);
+    _api = api;
+    _index = songs.isEmpty ? -1 : index;
+    _loading = false;
+    _failed = false;
+    _fakePosition = null;
+    _resetReport();
+  }
+
+  /// 测试钩子：模拟播放内核回报的进度，驱动 track_play 上报判定。
+  /// 与 [_onState] 走同一套 [_maybeReportPlayed]。
+  @visibleForTesting
+  void debugProgress(Duration position, {bool ended = false}) {
+    _fakePosition = position;
+    _maybeReportPlayed();
+    if (ended) _reported = false;
+  }
+
+  /// 测试钩子：[position] 没有内核时返回这里塞的值。
+  Duration? _fakePosition;
+
+  Duration get _probePosition => _fakePosition ?? position;
+
   /// 把队列表项里的收藏标记同步成 [favorite]（不做服务端请求）。
   ///
   /// 悬浮条与播放页各自维护收藏状态，两处都会改同一首歌；让队列这份数据
@@ -187,17 +213,50 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
       return;
     }
     _ensureListener();
-    unawaited(_report(song));
+    _resetReport();
+    _maybeReportPlayed();
     notifyListeners();
+  }
+
+  // ---- 播放事件上报 ---------------------------------------------------------
+  //
+  // 对齐官方网页版（PlayerProvider 的 playbackAnalytics）：track_play 事件只在
+  // 歌曲**实际播放过**（累计播放 ≥ 图片/视频外的 1 秒）时才发，带起播时间
+  // startedAt。进入下一页前就失败/被切走的歌不会写进「最近播放」。
+  // 只发一次，单曲循环回来也不重复。
+
+  /// 当前曲是否已经上报过 track_play。
+  bool _reported = false;
+
+  /// 起播时刻（毫秒），即 track_play 事件里的 occurredAt。
+  int _startedAt = 0;
+
+  /// 在 [_onState] 里判重：只在整秒变化时尝试上报。
+  int _lastReportedSecond = -1;
+
+  void _resetReport() {
+    _reported = false;
+    _startedAt = DateTime.now().millisecondsSinceEpoch;
+    _lastReportedSecond = -1;
   }
 
   /// 播放事件上报：官方前端靠它写「最近播放」与推荐。
   Future<void> _report(FnMusicSong song) async {
     try {
-      await _api?.reportPlay(song.id);
+      await _api?.reportPlay(song.id, occurredAt: _startedAt);
     } catch (e) {
       debugPrint('[fnmusic] report: $e');
     }
+  }
+
+  /// 累计播放时长达到阈值（≥1 秒）才上报；由状态回调驱动。
+  void _maybeReportPlayed() {
+    if (_reported || _index < 0 || _index >= _queue.length) return;
+    final second = _probePosition.inSeconds;
+    if (second < 1 || second == _lastReportedSecond) return;
+    _lastReportedSecond = second;
+    _reported = true;
+    unawaited(_report(_queue[_index]));
   }
 
   bool _listening = false;
@@ -215,8 +274,10 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
     final s = _player?.state.value;
     if (s == null) return;
     if (s.ended) {
+      _maybeReportPlayed();
       unawaited(_autoAdvance());
     } else {
+      _maybeReportPlayed();
       notifyListeners();
     }
   }

@@ -5,7 +5,11 @@
 /// 所以直接钉死 [MusicPlayer] 的判定逻辑。
 library;
 
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:zerk_play/playback/music/music_player.dart';
 import 'package:zerk_play/services/fnmusic/fn_music_api.dart';
 
@@ -85,5 +89,54 @@ void main() {
     expect(() => player.setMuted(true), returnsNormally);
     // 没有内核时回落到满音量，滑块不会显示成 0。
     expect(player.volume, 1.0);
+  });
+
+  group('播放事件上报（track_play）', () {
+    late List<Map<String, dynamic>> reports;
+    late FnMusicApi api;
+
+    setUp(() {
+      reports = [];
+      api = FnMusicApi(
+        baseUrl: 'http://nas:5666',
+        client: MockClient((request) async {
+          if (request.url.path.endsWith('/event/report')) {
+            reports.add(jsonDecode(request.body) as Map<String, dynamic>);
+          }
+          return http.Response(jsonEncode({'code': 0, 'msg': '', 'data': null}), 200);
+        }),
+      );
+    });
+
+    test('累计播放不足 1 秒不上报，达到 1 秒才报一次', () async {
+      final p = MusicPlayer.instance;
+      p.debugSeedQueue([song(1), song(2)], api: api);
+      p.debugProgress(const Duration(milliseconds: 300));
+      await Future<void>.delayed(Duration.zero);
+      expect(reports, isEmpty);
+
+      p.debugProgress(const Duration(milliseconds: 1200));
+      await Future<void>.delayed(Duration.zero);
+      expect(reports, hasLength(1));
+      final ev = (reports.first['events'] as List).first as Map<String, dynamic>;
+      expect(ev['eventType'], 'track_play');
+      expect((ev['payload'] as Map)['trackGUID'], 's1');
+
+      // 进度继续走不重复上报。
+      p.debugProgress(const Duration(seconds: 5));
+      p.debugProgress(const Duration(seconds: 30));
+      await Future<void>.delayed(Duration.zero);
+      expect(reports, hasLength(1));
+    });
+
+    test('换歌后重新计数，上报的是新歌', () async {
+      final p = MusicPlayer.instance;
+      p.debugSeedQueue([song(1), song(2)], index: 1, api: api);
+      p.debugProgress(const Duration(seconds: 2));
+      await Future<void>.delayed(Duration.zero);
+      expect(reports, hasLength(1));
+      final ev = (reports.first['events'] as List).first as Map<String, dynamic>;
+      expect((ev['payload'] as Map)['trackGUID'], 's2');
+    });
   });
 }

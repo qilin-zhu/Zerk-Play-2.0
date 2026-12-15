@@ -358,12 +358,29 @@ class _LyricsView extends StatefulWidget {
 class _LyricsViewState extends State<_LyricsView> {
   final _controller = ScrollController();
   int _lastCurrent = -1;
+  int _lastTarget = -1;
+
+  /// 用户用滚轮翻过歌词之后置位；下一次换行时清掉并重新拉回当前行。
+  bool _userScrolled = false;
 
   /// 歌词区域没有滚动条：跟唱自动滚动时系统滚动条会跟着闪一下，用户滚轮滚
   /// 也一样。需求是「始终隐藏」，所以把系统滚动条整个关掉，也不自己画。
-  /// 滚动条的唯一预期来源是框架给 `RawScrollbar` 之类挂的东西，这里都没有。
 
-  static const _lineH = 52.0;
+  /// 高亮行/普通行各自的固定行高。高亮行字号更大（30 vs 24），给 68 才
+  /// 装得下；行高不固定，滚到正中的偏移要按「之前各行实际高度之和」算，
+  /// 不能用 index * 常量（那样每次换行都会滚偏半行）。
+  static const _onLineH = 68.0;
+  static const _offLineH = 60.0;
+
+  double _lineH(int i) => i == widget.current ? _onLineH : _offLineH;
+
+  /// 列表上下 padding 至少半屏：首行/末行成为高亮时也能滚到正中。
+  double _padFor(double viewport) => (viewport / 2 - _offLineH / 2).clamp(0.0, double.infinity);
+
+  /// 第 [index] 行在列表里的竖直中心（相对列表内容顶部，不含 padding）。
+  /// 高亮行用 [_onLineH] 算：滚到正中时它已经是高亮状态，按旧行高算会停在
+  /// 偏半行的地方。
+  double _centerOf(int index) => index * _offLineH + _onLineH / 2;
 
   @override
   void dispose() {
@@ -374,13 +391,19 @@ class _LyricsViewState extends State<_LyricsView> {
   /// 高亮行永远在视口垂直正中：目标滚动量 = 该行中心到视口中心的距离。
   /// 首尾行也一样——列表上下各留半屏的 padding，所以 clamp 不会在首行或
   /// 末行把当前行推到边缘去。
+  ///
+  /// 同一句期间不重复滚动（用户滚轮可以自由翻看）；下一次换行时重新拉回。
   void _follow(int index, {bool animate = true}) {
     if (!_controller.hasClients) return;
+    if (index == _lastTarget && !_userScrolled) return;
+    _userScrolled = false;
+    _lastTarget = index;
     final pos = _controller.position;
-    final target = (index * _lineH + _lineH / 2 - pos.viewportDimension / 2)
+    final target = (_padFor(pos.viewportDimension) + _centerOf(index) - pos.viewportDimension / 2)
         .clamp(pos.minScrollExtent, pos.maxScrollExtent);
     if (animate) {
-      _controller.animateTo(target, duration: const Duration(milliseconds: 320), curve: Zm.curve);
+      // 换行时平滑往上滑一行；比 Zm.slow 短一点，跟歌词节奏更贴。
+      _controller.animateTo(target, duration: const Duration(milliseconds: 360), curve: Zm.curve);
     } else {
       _controller.jumpTo(target);
     }
@@ -388,20 +411,23 @@ class _LyricsViewState extends State<_LyricsView> {
 
   @override
   Widget build(BuildContext context) {
-    // 换行或首次定位都滚到中央；用户手动翻走之后，下一次换行会再拉回来。
+    // 换行时把高亮行滚到中央；旧高亮行已恢复成普通行高，按新当前行算的
+    // 目标就是它正中位置。
     if (widget.current != _lastCurrent) {
       _lastCurrent = widget.current;
+      _lastTarget = -1;
+      _userScrolled = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _follow(widget.current);
       });
     }
     return LayoutBuilder(builder: (context, box) {
-      // 上下 padding 至少半屏：首行/末行成为高亮时也能滚到正中。
-      final pad = (box.maxHeight / 2 - _lineH / 2).clamp(0.0, double.infinity);
+      final pad = _padFor(box.maxHeight);
       return Listener(
         onPointerSignal: (e) {
           if (e is! PointerScrollEvent) return;
           if (!_controller.hasClients) return;
+          _userScrolled = true;
           final target =
               (_controller.offset + e.scrollDelta.dy).clamp(0.0, _controller.position.maxScrollExtent);
           _controller.jumpTo(target);
@@ -420,7 +446,6 @@ class _LyricsViewState extends State<_LyricsView> {
             child: ListView.builder(
               controller: _controller,
               physics: const ClampingScrollPhysics(),
-              itemExtent: _lineH,
               padding: EdgeInsets.symmetric(vertical: pad, horizontal: 24),
               itemCount: widget.lines.length,
               itemBuilder: (context, i) {
@@ -428,20 +453,23 @@ class _LyricsViewState extends State<_LyricsView> {
                 return GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: () => widget.player.seekTo(widget.lines[i].time),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: AnimatedDefaultTextStyle(
-                      duration: Zm.normal,
-                      curve: Zm.curve,
-                      style: (on ? Zt.title : Zt.body).copyWith(
-                        fontSize: on ? 30 : 24,
-                        color: on ? Colors.white : Colors.white.withValues(alpha: 0.42),
-                        height: 1.2,
-                      ),
-                      child: Text(
-                        widget.lines[i].text.isEmpty ? '···' : widget.lines[i].text,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                  child: SizedBox(
+                    height: _lineH(i),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: AnimatedDefaultTextStyle(
+                        duration: Zm.normal,
+                        curve: Zm.curve,
+                        style: (on ? Zt.title : Zt.body).copyWith(
+                          fontSize: on ? 30 : 24,
+                          color: on ? Colors.white : Colors.white.withValues(alpha: 0.42),
+                          height: 1.2,
+                        ),
+                        child: Text(
+                          widget.lines[i].text.isEmpty ? '···' : widget.lines[i].text,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                     ),
                   ),
