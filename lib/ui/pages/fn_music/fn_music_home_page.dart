@@ -18,6 +18,7 @@ import '../../widgets/volume_control.dart';
 import 'fn_music_detail_page.dart';
 import 'fn_music_player_page.dart';
 import 'fn_music_sign_in_page.dart';
+import 'lrc.dart';
 
 /// 飞牛音乐首页：纵向一列 MediaRow（专辑/歌单/歌手/喜欢的歌曲/最近播放）。
 ///
@@ -42,6 +43,11 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   String? _error;
   bool _busy = false;
 
+  /// 悬浮控制栏中间那一段显示「当前滚动歌词」用的时间轴。跟着当前曲走：
+  /// 换歌就重新拉，拉到之前该段只留空。失败就当没有歌词，不打扰其它行。
+  List<LrcLine> _lrc = const [];
+  String _lrcFor = '';
+
   /// 行数据的改动都会触发它，播放页从队列返回后靠它刷新「正在播放」角标。
   final _nowPlaying = ValueNotifier<int>(0);
 
@@ -50,6 +56,7 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     super.initState();
     AppLog.write('[fnmusic] home build rows-v1');
     MusicPlayer.instance.addListener(_bump);
+    _syncLrc();
     WidgetsBinding.instance.addPostFrameCallback((_) => _reload());
   }
 
@@ -60,7 +67,35 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     super.dispose();
   }
 
-  void _bump() => _nowPlaying.value++;
+  void _bump() {
+    _syncLrc();
+    _nowPlaying.value++;
+  }
+
+  /// 当前曲换了就拉它的歌词给悬浮条用；同一首不重复请求。
+  ///
+  /// 只在 [_bump]（播放器通知）和底部条的 didUpdateWidget 里调，两者都可能
+  /// 发生在 build 阶段，所以这里不能 setState：改字段后丢给
+  /// `_nowPlaying` 去重建底部条（它本身是 ValueListenableBuilder）。
+  void _syncLrc() {
+    final id = MusicPlayer.instance.current?.id ?? '';
+    if (id == _lrcFor) return;
+    _lrcFor = id;
+    _lrc = const [];
+    if (id.isEmpty) return;
+    final api = AppServicesScope.read(context).music;
+    if (api == null) return;
+    unawaited(() async {
+      try {
+        final raw = await api.lyric(id);
+        if (!mounted || _lrcFor != id) return;
+        _lrc = parseLrc(raw);
+        _nowPlaying.value++;
+      } catch (e) {
+        AppLog.write('[fnmusic] home lrc failed: $e');
+      }
+    }());
+  }
 
   FnMusicApi get _api => AppServicesScope.read(context).music!;
 
@@ -146,13 +181,12 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
       );
     }
 
+    // 行顺序按用户验收要求固定：继续播放（最近播放） → 歌单（网页版首页
+    // 的在线歌单） → 喜欢的歌曲 → 最近添加（专辑）。各行互不依赖，只有
+    // 数据到了才出现；还在拉的行不占位，所以某行灰掉时其余行顺次上移。
     final rows = <Widget>[];
-    final albums = _albums;
-    if (albums != null && albums.isNotEmpty) {
-      rows.add(_albumRow(l10n.musicRecentAlbums, albums));
-    } else if (_busy) {
-      rows.add(const SkeletonRow(cardWidth: _cardW, cardHeight: _cardW + 64));
-    }
+    final recent = _recent;
+    if (recent != null && recent.isNotEmpty) rows.add(_trackRow(l10n.musicRecentPlayed, recent));
     final playlists = _playlists
         ?.where((p) => p.isDaily)
         .toList();
@@ -161,8 +195,12 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     if (favorites != null && favorites.isNotEmpty) {
       rows.add(_trackRow(l10n.musicFavorites, favorites));
     }
-    final recent = _recent;
-    if (recent != null && recent.isNotEmpty) rows.add(_trackRow(l10n.musicRecentPlayed, recent));
+    final albums = _albums;
+    if (albums != null && albums.isNotEmpty) {
+      rows.add(_albumRow(l10n.musicRecentAlbums, albums));
+    } else if (_busy) {
+      rows.add(const SkeletonRow(cardWidth: _cardW, cardHeight: _cardW + 64));
+    }
 
     return ColoredBox(
       color: Zc.background,
@@ -202,6 +240,9 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
                     song: song,
                     api: _api,
                     player: player,
+                    lrcLines: _lrc,
+                    lrcFor: _lrcFor,
+                    requestLrc: _syncLrc,
                     onToggle: song == null ? null : () => unawaited(MusicPlayer.instance.toggle()),
                     onPrev: song != null && player.hasPrev ? () => unawaited(MusicPlayer.instance.previous()) : null,
                     onNext: song != null && player.hasNext ? () => unawaited(MusicPlayer.instance.next()) : null,
@@ -434,6 +475,9 @@ class _NowPlayingBar extends StatefulWidget {
     required this.song,
     required this.api,
     required this.player,
+    required this.lrcLines,
+    required this.lrcFor,
+    required this.requestLrc,
     required this.onToggle,
     required this.onPrev,
     required this.onNext,
@@ -448,6 +492,18 @@ class _NowPlayingBar extends StatefulWidget {
   final FnMusicSong? song;
   final FnMusicApi? api;
   final MusicPlayer player;
+
+  /// 当前曲的歌词时间轴（首页状态换歌时重新拉）；为空时歌词段留空。
+  final List<LrcLine> lrcLines;
+
+  /// [lrcLines] 对应的曲目 id：和 [song] 对不上（刚换歌、歌词还在路上）时
+  /// 不显示旧歌词，避免上一首的句子挂在新歌旁边。
+  final String lrcFor;
+
+  /// 发现 [lrcFor] 和 [song] 对不上时回调一次，让首页去拉新歌的歌词。
+  /// 有些换歌路径（下一首、自然播完自动切）不经过首页的监听回调。
+  final VoidCallback requestLrc;
+
   final VoidCallback? onToggle;
   final VoidCallback? onPrev;
   final VoidCallback? onNext;
@@ -463,6 +519,27 @@ class _NowPlayingBar extends StatefulWidget {
 
 class _NowPlayingBarState extends State<_NowPlayingBar> {
   static const _radius = BorderRadius.all(Radius.circular(999));
+
+  @override
+  void initState() {
+    super.initState();
+    _checkLrc();
+  }
+
+  @override
+  void didUpdateWidget(_NowPlayingBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _checkLrc();
+  }
+
+  void _checkLrc() {
+    final song = widget.song;
+    if (song == null || song.id == widget.lrcFor) return;
+    // 在帧回调里改父状态，别在 build/layout 阶段同步 setState。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.requestLrc();
+    });
+  }
 
   /// 拖动进度时不让 position 回写，松手才真 seek。
   Duration? _scrubbing;
@@ -503,6 +580,7 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
     final player = widget.player;
     final cover = song == null ? '' : api?.coverUrl(song.coverId, size: 300) ?? '';
     final headers = api?.coverHeaders();
+    final lrc = song != null && song.id == widget.lrcFor ? widget.lrcLines : const <LrcLine>[];
     final duration = song == null
         ? Duration.zero
         : player.effectiveDuration > Duration.zero
@@ -582,7 +660,7 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
                       ),
                       const SizedBox(width: 16),
                       ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 300),
+                        constraints: const BoxConstraints(maxWidth: 260),
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -602,7 +680,14 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
                     ]),
                   ),
                 ),
-                const Spacer(),
+                // 中间留给「当前滚动歌词」：把 Spacer 换成 Expanded 撑满
+                // 歌名块与时间之间的空隙，歌词靠这条约束自己裁。
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 18, right: 16),
+                    child: _BarLyric(lines: lrc, player: player),
+                  ),
+                ),
                 // 两端时间跟着进度走；窄窗口时先被挤掉的是这段文字，不影响按钮。
                 Text(_clock(position), style: Zt.caption.copyWith(fontSize: 15, color: Colors.white60)),
                 const SizedBox(width: 8),
@@ -844,6 +929,52 @@ class _QueueSheet extends StatelessWidget {
           ]),
         ),
       ),
+    );
+  }
+}
+
+/// 悬浮控制栏中间的当前歌词：只显示正在唱的那一句（还没到第一句时显示
+/// 第一句，纯作提示）。截断不加省略号、也不做跑马灯——用户要的是「现在
+/// 滚到哪了」一眼能看出来，长句超出就裁掉，和旁边两行歌名歌手同样单行。
+/// 换句时淡入切换；没有歌词时整段留空，不让控制栏布局跳动。
+class _BarLyric extends StatelessWidget {
+  const _BarLyric({required this.lines, required this.player});
+
+  final List<LrcLine> lines;
+  final MusicPlayer player;
+
+  @override
+  Widget build(BuildContext context) {
+    if (lines.isEmpty) return const SizedBox.shrink();
+    // 自己听播放器的进度时钟：父条只在「收藏/进度条拖动」这类状态变了才
+    // 重建，换句不能指望它。只重建这一小段文字，不连带整条控制栏。
+    return ValueListenableBuilder<Duration>(
+      valueListenable: player.progressListenable,
+      builder: (context, position, _) {
+        var i = lrcIndexAt(lines, position);
+        if (i < 0) i = 0;
+        final text = lines[i].text.trim();
+        return Center(
+          heightFactor: 1,
+          child: AnimatedSwitcher(
+            duration: Zm.normal,
+            switchInCurve: Zm.curve,
+            switchOutCurve: Zm.curve,
+            child: Text(
+              text.isEmpty ? '···' : text,
+              key: ValueKey(i),
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.clip,
+              style: Zt.label.copyWith(
+                fontSize: 24,
+                color: Colors.white.withValues(alpha: 0.92),
+                shadows: const [Shadow(color: Color(0x66000000), blurRadius: 8, offset: Offset(0, 2))],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

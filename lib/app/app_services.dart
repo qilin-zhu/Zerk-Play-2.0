@@ -261,6 +261,19 @@ final class AppServices extends ChangeNotifier {
 
   bool get musicSignedIn => (music?.token?.isNotEmpty ?? false);
 
+  /// 仅测试用：给 `flutter test` 里的 widget 测试塞一个假后端（不落盘，
+  /// 不参与排序，不改设置）。[url] 与 [token] 同步写进设置，让
+  /// `music` / `musicSignedIn` 都指向这个实例。
+  @visibleForTesting
+  void debugAttachMusic(FnMusicApi api, {String url = 'http://music.test:5666', String token = 'debug-token'}) {
+    _music?.close();
+    api.token = token;
+    _musicOwner = url;
+    _music = api;
+    _settings = _settings.copyWith(musicUrl: url, musicToken: token);
+    notifyListeners();
+  }
+
   /// 已填过服务器地址（音乐 tab 是否出现）。
   bool get musicConfigured => _settings.musicUrl.trim().isNotEmpty;
 

@@ -42,18 +42,30 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
   /// 进度条手动 seek 时暂停跟随真实 position，避免拖动中被 position 回写抖回去。
   Duration? _scrubbing;
 
+  /// 播放/暂停主按钮的焦点节点。页面经 rootNavigator 推上来时路由的
+  /// FocusScope 默认没有聚焦子节点，焦点会落在外层（屏幕上的返回键）；
+  /// 所以进页面后主动把焦点抢到主按钮上。
+  final _playNode = FocusNode(debugLabel: 'fnmusic-play');
+
   @override
   void initState() {
     super.initState();
     MusicPlayer.instance.addListener(_onPlayer);
     _loadLrc();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && MusicPlayer.instance.current != null) _playNode.requestFocus();
+    });
   }
 
   @override
   void dispose() {
     MusicPlayer.instance.removeListener(_onPlayer);
+    _playNode.dispose();
     super.dispose();
   }
+
+  int _lastBuildMs = -1;
+  String _lastFavKey = '';
 
   void _onPlayer() {
     final id = MusicPlayer.instance.current?.id ?? '';
@@ -64,6 +76,15 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
       final fav = MusicPlayer.instance.current?.favorite;
       if (fav != null && fav != _fav && !_favBusy) _fav = fav;
     }
+    // position 变化也走 notifyListeners（每 ~250ms 一次）；进度条/时间只在
+    // 整秒变化时才需要重画，没必要跟着内核频率整页 rebuild。换歌、收藏、
+    // 暂停态变化仍要立刻重画。
+    final ms = MusicPlayer.instance.position.inMilliseconds;
+    final sig = '$id|$_fav|${MusicPlayer.instance.paused}';
+    final tick = ms ~/ 1000 != _lastBuildMs ~/ 1000 || sig != _lastFavKey || _lastBuildMs < 0;
+    if (!tick) return;
+    _lastBuildMs = ms;
+    _lastFavKey = sig;
     if (mounted) setState(() {});
   }
 
@@ -233,8 +254,13 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
             : Text(_lrcError ?? l10n.lyricsMissing, style: Zt.body.copyWith(color: Zc.textMuted)),
       );
     }
-    final current = lrcIndexAt(_lrc, _scrubbing ?? player.position);
-    return _LyricsView(lines: _lrc, current: current, player: player);
+    // 拖动进度条时用临时位置预览高亮行；松手回到进度时钟。
+    return _LyricsView(
+      key: ObjectKey(_lrc),
+      lines: _lrc,
+      player: player,
+      position: _scrubbing,
+    );
   }
 
   // ---- 进度与控制 -----------------------------------------------------------
@@ -303,8 +329,11 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
         onSelect: player.hasPrev ? () => unawaited(MusicPlayer.instance.previous()) : () {},
       ),
       const SizedBox(width: 26),
+      // 主按钮只在静止底上略亮一档；选中/聚焦态和旁边的小圆钮同一套玻璃样式
+      // （半透明白 + 细亮边），不做实心白圆——那和其余按钮的反馈不一致。
+      // 进页面默认焦点落在这里而不是屏幕上的返回键（返回键是系统叠加层）。
       TvFocusable(
-        autofocus: true,
+        focusNode: _playNode,
         onSelect: _toggle,
         builder: (context, focused) => AnimatedContainer(
           duration: Zm.fast,
@@ -312,16 +341,16 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
           height: 104,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: focused ? Colors.white : Colors.white.withValues(alpha: 0.14),
-            border: Border.all(color: Colors.white.withValues(alpha: focused ? 1 : 0.22), width: 1.6),
+            color: Colors.white.withValues(alpha: focused ? 0.24 : 0.10),
+            border: Border.all(color: Colors.white.withValues(alpha: focused ? 0.5 : 0.16), width: 1.2),
             boxShadow: focused
-                ? [BoxShadow(color: Colors.white.withValues(alpha: 0.28), blurRadius: 30, offset: Offset(0, 6))]
+                ? [BoxShadow(color: Colors.white.withValues(alpha: 0.22), blurRadius: 28, offset: const Offset(0, 6))]
                 : const [BoxShadow(color: Color(0x33000000), blurRadius: 20, offset: Offset(0, 8))],
           ),
           child: Icon(
             player.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
             size: 56,
-            color: focused ? Zc.background : Colors.white,
+            color: focused ? Colors.white : Colors.white70,
           ),
         ),
       ),
@@ -345,11 +374,13 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
 
 /// 歌词视图：当前行放大提亮并自动滚到中央，滚轮/拖动可自由翻看。
 class _LyricsView extends StatefulWidget {
-  const _LyricsView({required this.lines, required this.current, required this.player});
+  const _LyricsView({super.key, required this.lines, required this.player, this.position});
 
   final List<LrcLine> lines;
-  final int current;
   final MusicPlayer player;
+
+  /// 拖动进度条时的临时位置；为空时听 [MusicPlayer.progressListenable]。
+  final Duration? position;
 
   @override
   State<_LyricsView> createState() => _LyricsViewState();
@@ -357,8 +388,15 @@ class _LyricsView extends StatefulWidget {
 
 class _LyricsViewState extends State<_LyricsView> {
   final _controller = ScrollController();
-  int _lastCurrent = -1;
   int _lastTarget = -1;
+
+  /// 当前高亮行。用进度时钟（或拖动位置）算出来，**不靠父页面 rebuild**：
+  /// `_LyricsView` 的 widget 只有父 State 重建才更新，而页面平时只在别的
+  /// 状态变了（收藏、暂停、起播）才 setState，播放途中 position 一直走、
+  /// 父页面却没动，所以 `widget.current` 永远停在起播那一句——歌词不动、
+  /// 也不换行。这里自己听进度，换行时再通知父级重算并滚动。
+  late int _current;
+  Duration _lastPos = Duration.zero;
 
   /// 用户用滚轮翻过歌词之后置位；下一次换行时清掉并重新拉回当前行。
   bool _userScrolled = false;
@@ -372,7 +410,7 @@ class _LyricsViewState extends State<_LyricsView> {
   static const _onLineH = 68.0;
   static const _offLineH = 60.0;
 
-  double _lineH(int i) => i == widget.current ? _onLineH : _offLineH;
+  double _lineH(int i) => i == _current ? _onLineH : _offLineH;
 
   /// 列表上下 padding 至少半屏：首行/末行成为高亮时也能滚到正中。
   double _padFor(double viewport) => (viewport / 2 - _offLineH / 2).clamp(0.0, double.infinity);
@@ -382,8 +420,66 @@ class _LyricsViewState extends State<_LyricsView> {
   /// 偏半行的地方。
   double _centerOf(int index) => index * _offLineH + _onLineH / 2;
 
+  int _idxAt(Duration pos) {
+    final i = lrcIndexAt(widget.lines, pos);
+    return i < 0 ? 0 : i;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _lastPos = widget.position ?? widget.player.progressListenable.value;
+    _current = _idxAt(_lastPos);
+    widget.player.progressListenable.addListener(_onProgress);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _follow(_current, animate: false);
+    });
+  }
+
+  void _onProgress() {
+    final pos = widget.position ?? widget.player.progressListenable.value;
+    _applyPosition(pos);
+  }
+
+  void _applyPosition(Duration pos) {
+    if (pos == _lastPos) return;
+    _lastPos = pos;
+    final next = _idxAt(pos);
+    if (next == _current) return;
+    _setCurrent(next);
+  }
+
+  /// 高亮行变了：换行后重新拉回当前行（用户滚轮翻过也拉回来）。
+  void _setCurrent(int next) {
+    if (!mounted) return;
+    _current = next;
+    _lastTarget = -1;
+    _userScrolled = false;
+    setState(() {});
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _follow(next);
+    });
+  }
+
+  @override
+  void didUpdateWidget(_LyricsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.player != widget.player) {
+      oldWidget.player.progressListenable.removeListener(_onProgress);
+      widget.player.progressListenable.addListener(_onProgress);
+    }
+    // 拖动进度条时 widget.position 变了：先跟到那里；松手后回到进度时钟。
+    final explicit = widget.position;
+    if (explicit != null) {
+      _applyPosition(explicit);
+    } else if (widget.position == null && oldWidget.position != null) {
+      _applyPosition(widget.player.progressListenable.value);
+    }
+  }
+
   @override
   void dispose() {
+    widget.player.progressListenable.removeListener(_onProgress);
     _controller.dispose();
     super.dispose();
   }
@@ -395,6 +491,9 @@ class _LyricsViewState extends State<_LyricsView> {
   /// 同一句期间不重复滚动（用户滚轮可以自由翻看）；下一次换行时重新拉回。
   void _follow(int index, {bool animate = true}) {
     if (!_controller.hasClients) return;
+    // 上一次 animateTo 还在半路（歌词句很短时下一句已经来了）：直接跳到
+    // 新目标，别让两次动画叠着抢滚动位置。
+    if (_controller.position.isScrollingNotifier.value) animate = false;
     if (index == _lastTarget && !_userScrolled) return;
     _userScrolled = false;
     _lastTarget = index;
@@ -411,16 +510,6 @@ class _LyricsViewState extends State<_LyricsView> {
 
   @override
   Widget build(BuildContext context) {
-    // 换行时把高亮行滚到中央；旧高亮行已恢复成普通行高，按新当前行算的
-    // 目标就是它正中位置。
-    if (widget.current != _lastCurrent) {
-      _lastCurrent = widget.current;
-      _lastTarget = -1;
-      _userScrolled = false;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _follow(widget.current);
-      });
-    }
     return LayoutBuilder(builder: (context, box) {
       final pad = _padFor(box.maxHeight);
       return Listener(
@@ -449,7 +538,7 @@ class _LyricsViewState extends State<_LyricsView> {
               padding: EdgeInsets.symmetric(vertical: pad, horizontal: 24),
               itemCount: widget.lines.length,
               itemBuilder: (context, i) {
-                final on = i == widget.current;
+                final on = i == _current;
                 return GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: () => widget.player.seekTo(widget.lines[i].time),

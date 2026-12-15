@@ -150,18 +150,34 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
   }
 
   /// 测试钩子：模拟播放内核回报的进度，驱动 track_play 上报判定。
-  /// 与 [_onState] 走同一套 [_maybeReportPlayed]。
+  /// 与 [_onState] 走同一套 [_maybeReportPlayed]；同时像真实内核那样
+  /// 通知监听者，让歌词跟随/悬浮条当前句能在纯 widget 测试里推进。
   @visibleForTesting
   void debugProgress(Duration position, {bool ended = false}) {
     _fakePosition = position;
+    _progress.value = position;
     _maybeReportPlayed();
     if (ended) _reported = false;
+  }
+
+  /// 测试钩子：把当前曲的位置瞬间挪到 [target]（纯字段，不走内核）。
+  /// 只用于在纯 widget 测试里看歌词跟随时把位置推到某一句的起点。
+  @visibleForTesting
+  void debugPinPosition(Duration target) {
+    _fakePosition = target;
+    if (_progress.value == target) {
+      // ValueNotifier 同值不通知；测试里要的是一次「像内核回报那样的通知」。
+      notifyListeners();
+    } else {
+      _progress.value = target;
+    }
   }
 
   /// 测试钩子：[position] 没有内核时返回这里塞的值。
   Duration? _fakePosition;
 
   Duration get _probePosition => _fakePosition ?? position;
+
 
   /// 把队列表项里的收藏标记同步成 [favorite]（不做服务端请求）。
   ///
@@ -218,6 +234,27 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
     notifyListeners();
   }
 
+  /// 内核回报的播放进度（真实的播放时钟）。带 [progressListenable] 的
+  /// widget（首页悬浮条的当前歌词、播放页的歌词跟随）订阅它，不再把「换行」
+  /// 押在「父页面恰好 rebuild」上——`_LyricsView` 是独立 StatefulWidget，
+  /// 它的 `current` 只有父页面重建才会变，position 变化本身不重建。内核每次
+  /// 回报都转发，句间切换不会漏；界面按帧过滤消费即可。
+  ValueListenable<Duration> get progressListenable => _progress;
+  final _progress = ValueNotifier<Duration>(Duration.zero);
+
+  void _onState() {
+    final s = _player?.state.value;
+    if (s == null) return;
+    _progress.value = s.position;
+    if (s.ended) {
+      _maybeReportPlayed();
+      unawaited(_autoAdvance());
+    } else {
+      _maybeReportPlayed();
+      if (hasListeners) notifyListeners();
+    }
+  }
+
   // ---- 播放事件上报 ---------------------------------------------------------
   //
   // 对齐官方网页版（PlayerProvider 的 playbackAnalytics）：track_play 事件只在
@@ -235,6 +272,7 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
   int _lastReportedSecond = -1;
 
   void _resetReport() {
+    _progress.value = Duration.zero;
     _reported = false;
     _startedAt = DateTime.now().millisecondsSinceEpoch;
     _lastReportedSecond = -1;
@@ -267,19 +305,6 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
     if (player == null || _listening) return;
     _listening = true;
     player.state.addListener(_onState);
-  }
-
-  void _onState() {
-    if (!hasListeners) return;
-    final s = _player?.state.value;
-    if (s == null) return;
-    if (s.ended) {
-      _maybeReportPlayed();
-      unawaited(_autoAdvance());
-    } else {
-      _maybeReportPlayed();
-      notifyListeners();
-    }
   }
 
   Future<void> toggle() async {
