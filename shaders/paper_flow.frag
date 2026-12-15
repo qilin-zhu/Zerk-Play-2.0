@@ -8,19 +8,17 @@
 
 #include <flutter/runtime_effect.glsl>
 
-uniform float2 uSize;     // 绘制矩形逻辑尺寸（像素）
-uniform float uTime;      // 已乘 speed 的秒数
+uniform vec2 uSize;
+uniform float uTime;
 uniform float uScale;
 uniform float uDistortion;
 uniform float uSwirl;
-uniform float4 uC0;
-uniform float4 uC1;
-uniform float4 uC2;
-uniform float4 uC3;
+uniform vec4 uC0;
+uniform vec4 uC1;
+uniform vec4 uC2;
+uniform vec4 uC3;
 
 out vec4 fragColor;
-
-const float PI = 3.14159265358979323846;
 
 vec2 rot2(vec2 p, float th) {
   float c = cos(th);
