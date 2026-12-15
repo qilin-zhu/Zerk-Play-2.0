@@ -29,6 +29,8 @@ import '../pages/fnos_home_page.dart';
 import '../pages/fnos_library_page.dart';
 import '../pages/fnos_search_page.dart';
 import '../pages/fn_music/fn_music_home_page.dart';
+import '../pages/fn_music/fn_music_library_page.dart';
+import '../pages/fn_music/fn_music_search_page.dart';
 import '../pages/home_page.dart';
 import '../pages/library_page.dart';
 import '../pages/live_tv_page.dart';
@@ -60,11 +62,24 @@ enum ShellTab {
   liveTv(Icons.live_tv_rounded),
   together(Icons.groups_rounded),
   profile(Icons.account_circle_rounded),
-  settings(Icons.settings_rounded);
+  settings(Icons.settings_rounded),
+
+  // 音乐模式自己的五个库入口（「媒体库」分组在音乐侧栏里的对应物）。
+  musicRecent(Icons.schedule_rounded),
+  musicAlbums(Icons.album_rounded),
+  musicArtists(Icons.mic_external_on_rounded),
+  musicGenres(Icons.category_rounded),
+  musicPlaylists(Icons.queue_music_rounded);
 
   const ShellTab(this.icon);
 
   final IconData icon;
+
+  /// 这个 tab 属于音乐模式的导航（不是影视服务的）。
+  bool get isMusicTab => switch (this) {
+        musicRecent || musicAlbums || musicArtists || musicGenres || musicPlaylists => true,
+        _ => false,
+      };
 
   String label(L10n l10n) => switch (this) {
         search => l10n.search,
@@ -81,6 +96,11 @@ enum ShellTab {
         together => l10n.watchTogether,
         profile => l10n.profile,
         settings => l10n.settings,
+        musicRecent => l10n.musicRecent,
+        musicAlbums => l10n.musicAlbums,
+        musicArtists => l10n.musicArtists,
+        musicGenres => l10n.musicGenres,
+        musicPlaylists => l10n.musicPlaylists,
       };
 }
 
@@ -96,6 +116,11 @@ class Shell extends StatefulWidget {
 class _ShellState extends State<Shell> {
   late ShellTab _tab = widget.initialTab;
   late final _visited = <ShellTab>{widget.initialTab};
+
+  /// 音乐模式：从服务器菜单的「飞牛音乐」行进来时整条侧栏换成音乐自己的
+  /// 导航（搜索 / 首页 / 收藏 / 最近 / 专辑 / 歌手 / 风格），页面也都换成
+  /// 音乐页面。没配音乐服务器就不能留在音乐模式里。
+  bool _musicMode = false;
   final _railZoneKey = GlobalKey();
   final _pageZoneKeys = {for (final t in ShellTab.values) t: GlobalKey()};
   bool _railFocused = false;
@@ -278,6 +303,22 @@ class _ShellState extends State<Shell> {
   bool get _isFnos => _services.isSignedIn && _services.janus.session.kind == ServerKind.fnos;
 
   List<ShellTab> _tabs(AppServices s) {
+    // 音乐模式：侧栏是音乐自己的导航。search 是音乐搜索，home 是飞牛音乐首页，
+    // favorites 是收藏的歌曲，其余五个是音乐库分组（最近 / 专辑 / 歌手 / 风格 /
+    // 歌单）。「我的清单」「媒体库」这些影视 tab 在音乐模式不存在。
+    if (_musicMode && s.musicConfigured) {
+      return const [
+        ShellTab.search,
+        ShellTab.home,
+        ShellTab.favorites,
+        ShellTab.musicRecent,
+        ShellTab.musicAlbums,
+        ShellTab.musicArtists,
+        ShellTab.musicGenres,
+        ShellTab.musicPlaylists,
+        ShellTab.settings,
+      ];
+    }
     // 飞牛影视 sessions browse fnOS data: only the backend-independent tabs are
     // offered (search/library/discover/calendar query the Emby catalog, the
     // profile belongs to the Emby user).
@@ -335,6 +376,16 @@ class _ShellState extends State<Shell> {
       UiSounds.play(UiSound.back);
       return true;
     }
+    // 音乐模式：Back 先回到音乐首页，已经在首页时退回影视界面（不是退出应用）。
+    if (_musicMode) {
+      UiSounds.play(UiSound.back);
+      if (_tab != ShellTab.home) {
+        _select(ShellTab.home);
+      } else {
+        _exitMusic();
+      }
+      return true;
+    }
     if (_tab != ShellTab.home) {
       UiSounds.play(UiSound.back);
       _select(ShellTab.home);
@@ -388,10 +439,26 @@ class _ShellState extends State<Shell> {
     setState(() => _menuOpen = true);
   }
 
-  /// 服务器菜单里的「飞牛音乐」行：关菜单、切到音乐 tab。
+  /// 服务器菜单里的「飞牛音乐」行：关菜单、切到音乐模式（整条侧栏换成
+  /// 音乐导航，落在飞牛音乐首页）。
   void _openMusic() {
-    _closeMenu();
-    _select(ShellTab.music);
+    _closeMenu(restoreFocus: false);
+    setState(() {
+      _musicMode = true;
+      _tab = ShellTab.home;
+      _visited.add(ShellTab.home);
+    });
+    AppLog.write('[nav] enter music mode');
+  }
+
+  void _exitMusic() {
+    if (!_musicMode) return;
+    setState(() {
+      _musicMode = false;
+      _tab = ShellTab.home;
+      _visited.add(ShellTab.home);
+    });
+    AppLog.write('[nav] leave music mode');
   }
 
   void _closeMenu({bool restoreFocus = true}) {
@@ -412,8 +479,10 @@ class _ShellState extends State<Shell> {
   @override
   Widget build(BuildContext context) {
     final services = AppServicesScope.of(context);
+    // 音乐服务器退出登录了就不能留在音乐模式里（否则侧栏/页面都是空的）。
+    if (_musicMode && !services.musicConfigured) _musicMode = false;
     final tabs = _tabs(services);
-    if (!tabs.contains(_tab)) _tab = ShellTab.home;
+    if (!tabs.contains(_tab)) _tab = tabs.contains(ShellTab.home) ? ShellTab.home : tabs.first;
 
     return BackHandler(
       onBack: _onBack,
@@ -459,7 +528,7 @@ class _ShellState extends State<Shell> {
                                   // rebuilds the page from scratch, which re-runs
                                   // its initState reload against the server.
                                   child: KeyedSubtree(
-                                    key: ValueKey('${t.name}#$_refreshEpoch'),
+                                    key: ValueKey('${_musicMode ? 'music' : 'media'}:${t.name}#$_refreshEpoch'),
                                     child: _page(t),
                                   ),
                                 ),
@@ -519,6 +588,7 @@ class _ShellState extends State<Shell> {
                             onOpenServers: _openMenu,
                             onSelect: _select,
                             nodes: _railNodes,
+                            order: _musicMode ? _musicRailOrder : _railOrder,
                           ),
                         ),
                       ),
@@ -546,6 +616,10 @@ class _ShellState extends State<Shell> {
                       onClose: _closeMenu,
                       onAdd: _addServer,
                       onOpenMusic: _openMusic,
+                      onResumeCurrent: () {
+                        _closeMenu(restoreFocus: false);
+                        _exitMusic();
+                      },
                     ),
                   ),
                 ],
@@ -558,6 +632,19 @@ class _ShellState extends State<Shell> {
   }
 
   Widget _page(ShellTab t) {
+    if (_musicMode && _services.musicConfigured) {
+      return switch (t) {
+        ShellTab.home => const FnMusicHomePage(),
+        ShellTab.search => const FnMusicSearchPage(),
+        ShellTab.favorites => const FnMusicLibraryPage(kind: FnMusicLibraryKind.favorites),
+        ShellTab.musicRecent => const FnMusicLibraryPage(kind: FnMusicLibraryKind.recent),
+        ShellTab.musicAlbums => const FnMusicLibraryPage(kind: FnMusicLibraryKind.albums),
+        ShellTab.musicArtists => const FnMusicLibraryPage(kind: FnMusicLibraryKind.artists),
+        ShellTab.musicGenres => const FnMusicLibraryPage(kind: FnMusicLibraryKind.genres),
+        ShellTab.musicPlaylists => const FnMusicLibraryPage(kind: FnMusicLibraryKind.playlists),
+        _ => const SettingsPage(),
+      };
+    }
     if (_isFnos) {
       return switch (t) {
         ShellTab.home => const FnOsHomePage(),
@@ -586,6 +673,13 @@ class _ShellState extends State<Shell> {
       ShellTab.myList => const MyListPage(),
       ShellTab.profile => const ProfilePage(),
       ShellTab.settings => const SettingsPage(),
+      // 音乐库 tab 只在音乐模式出现，走的是上面的分支；这里只为穷尽。
+      ShellTab.musicRecent ||
+      ShellTab.musicAlbums ||
+      ShellTab.musicArtists ||
+      ShellTab.musicGenres ||
+      ShellTab.musicPlaylists =>
+        const FnMusicHomePage(),
     };
   }
 }
@@ -617,6 +711,19 @@ const List<Object> _railOrder = [
   ShellTab.together,
 ];
 
+/// 音乐模式的侧栏顺序：搜索 / 首页 / 收藏，加上图片里那组「最近 / 专辑 /
+/// 歌手 / 风格」（歌单在音乐首页有行，这里也留一个直接入口）。
+const List<Object> _musicRailOrder = [
+  ShellTab.search,
+  ShellTab.home,
+  ShellTab.favorites,
+  ShellTab.musicRecent,
+  ShellTab.musicAlbums,
+  ShellTab.musicArtists,
+  ShellTab.musicGenres,
+  ShellTab.musicPlaylists,
+];
+
 class _Rail extends StatefulWidget {
   const _Rail({
     required this.tabs,
@@ -634,6 +741,7 @@ class _Rail extends StatefulWidget {
     required this.onOpenServers,
     required this.onSelect,
     required this.nodes,
+    required this.order,
   });
 
   /// Width of the collapsed rail. It is a translucent overlay on top of the
@@ -644,6 +752,9 @@ class _Rail extends StatefulWidget {
 
   final Map<ShellTab, FocusNode> nodes;
   final List<ShellTab> tabs;
+
+  /// 侧栏条目顺序（影视或音乐模式）。
+  final List<Object> order;
 
   final UserProfile? profile;
   final ShellTab current;
@@ -805,7 +916,7 @@ class _RailState extends State<_Rail> {
             ),
           ),
           const Spacer(),
-          for (final entry in _railOrder)
+          for (final entry in widget.order)
             if (entry is ShellTab && tabs.contains(entry))
               _item(entry)
             else if (entry is _Group)

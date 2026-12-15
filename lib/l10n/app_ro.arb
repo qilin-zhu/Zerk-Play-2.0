@@ -763,6 +763,16 @@
   "musicPause": "Pauză",
   "musicNext": "Următoarea piesă",
   "musicPrevious": "Piesa anterioară",
-  "musicNowPlaying": "Se redă acum"
+  "musicNowPlaying": "Se redă acum",
+  "musicRecent": "Recente",
+  "musicAlbums": "Albume",
+  "musicArtists": "Artiști",
+  "musicGenres": "Genuri",
+  "musicPlaylists": "Playlist-uri",
+  "musicSongs": "Melodii",
+  "musicSearchHint": "Caută melodii, artiști, albume, playlist-uri",
+  "musicSearchEmpty": "Tastează pentru a căuta",
+  "musicNoResults": "Niciun rezultat pentru „{query}”.",
+  "@musicNoResults": {"placeholders": {"query": {"type": "String"}}}
 
 }

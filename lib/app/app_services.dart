@@ -175,6 +175,23 @@ final class AppServices extends ChangeNotifier {
       settings: settings,
     );
     services._detectHub();
+    // 升级路径：老版本只在 settings 里存了音乐配置、没有登记进 servers 的，
+    // 启动时补登记一次（lastUsed 用 epoch，排在最旧一侧，不抢老用户的顺序）。
+    final musicUrl = settings.musicUrl.trim();
+    if (musicUrl.isNotEmpty &&
+        settings.musicUser.trim().isNotEmpty &&
+        !servers.items.any((s) => s.kind == ServerKind.music && SavedServer.normalize(s.url) == SavedServer.normalize(musicUrl))) {
+      // 老配置未必有 musicDeviceId / 明文密码：能用什么用什么，凭据不全也能
+      // 先出现在菜单里（点了会用存着的 token 或让用户重登）。
+      unawaited(servers.remember(
+        url: musicUrl,
+        kind: ServerKind.music,
+        username: settings.musicUser.trim(),
+        password: settings.musicPass,
+        name: _musicName,
+        legacy: true,
+      ));
+    }
     if (janus.isAuthenticated && janus.session.kind != ServerKind.fnos) {
       unawaited(services.playback.registerCapabilities().catchError((Object e) {
         debugPrint('[emby] capabilities: $e');
@@ -263,7 +280,13 @@ final class AppServices extends ChangeNotifier {
     ));
     // settings 里带的 token 已就位，重建缓存实例。
     _music = null;
+    // 音乐与影视一样是独立服务：登录即登记进「最近使用」列表，服务器菜单
+    // 里和影视/Emby/Jellyfin 一起按 lastUsed 排序，而不是被钉在最底部。
+    await servers.remember(url: api.base, kind: ServerKind.music, username: username, password: password, name: _musicName);
+    notifyListeners();
   }
+
+  static const _musicName = '飞牛音乐';
 
   Future<void> signOutMusic() async {
     try {
@@ -272,6 +295,13 @@ final class AppServices extends ChangeNotifier {
     _music?.close();
     _music = null;
     _musicOwner = null;
+    final url = _settings.musicUrl.trim();
+    if (url.isNotEmpty) {
+      final gone = servers.items.where((s) => s.kind == ServerKind.music && SavedServer.normalize(s.url) == SavedServer.normalize(url));
+      for (final s in gone.toList()) {
+        await servers.forget(s);
+      }
+    }
     await updateSettings(_settings.copyWith(musicUrl: '', musicUser: '', musicPass: '', musicToken: '', musicDeviceId: ''));
   }
 

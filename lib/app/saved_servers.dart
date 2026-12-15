@@ -118,12 +118,17 @@ final class SavedServers extends ChangeNotifier {
   }
 
   /// Adds or updates an entry and marks it as the most recently used one.
+  ///
+  /// [legacy] is for entries recovered from older settings on upgrade: they
+  /// were last used at an unknown time, so they sort behind every entry that
+  /// has a real timestamp instead of jumping to the top.
   Future<void> remember({
     required String url,
     required ServerKind kind,
     required String username,
     required String password,
     String? name,
+    bool legacy = false,
   }) async {
     final host = Uri.tryParse(url)?.authority ?? '';
     final entry = SavedServer(
@@ -132,7 +137,7 @@ final class SavedServers extends ChangeNotifier {
       username: username,
       password: password,
       name: (name == null || name.trim().isEmpty) ? (host.isEmpty ? url : host) : name.trim(),
-      lastUsed: DateTime.now(),
+      lastUsed: legacy ? DateTime.fromMillisecondsSinceEpoch(0) : DateTime.now(),
     );
     await _write([..._items.where((s) => s.id != entry.id), entry]);
   }

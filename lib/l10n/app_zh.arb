@@ -859,6 +859,16 @@
   "musicPause": "暂停",
   "musicNext": "下一首",
   "musicPrevious": "上一首",
-  "musicNowPlaying": "正在播放"
+  "musicNowPlaying": "正在播放",
+  "musicRecent": "最近",
+  "musicAlbums": "专辑",
+  "musicArtists": "歌手",
+  "musicGenres": "风格",
+  "musicPlaylists": "歌单",
+  "musicSongs": "歌曲",
+  "musicSearchHint": "搜索歌曲、歌手、专辑、歌单",
+  "musicSearchEmpty": "输入关键词开始搜索",
+  "musicNoResults": "没有找到「{query}」相关的结果。",
+  "@musicNoResults": {"placeholders": {"query": {"type": "String"}}}
 
 }

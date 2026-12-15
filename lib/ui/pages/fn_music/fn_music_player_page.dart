@@ -359,39 +359,26 @@ class _LyricsViewState extends State<_LyricsView> {
   final _controller = ScrollController();
   int _lastCurrent = -1;
 
-  /// 用户滚轮滚动时才短暂出现的滚动条；自动跟唱滚动时绝不能亮。
-  ///
-  /// Flutter 的 `Scrollbar` 挂在 `ScrollPosition` 上，`animateTo`（跟唱）
-  /// 和用户滚动走的是同一套通知，所以不能靠框架自动闪——这里显式套一个
-  /// `ScrollConfiguration` 关掉系统默认滚动条，自己按「是否用户触发」画。
-  Timer? _hideTimer;
-  bool _userScrolling = false;
+  /// 歌词区域没有滚动条：跟唱自动滚动时系统滚动条会跟着闪一下，用户滚轮滚
+  /// 也一样。需求是「始终隐藏」，所以把系统滚动条整个关掉，也不自己画。
+  /// 滚动条的唯一预期来源是框架给 `RawScrollbar` 之类挂的东西，这里都没有。
 
   static const _lineH = 52.0;
 
   @override
   void dispose() {
-    _hideTimer?.cancel();
     _controller.dispose();
     super.dispose();
   }
 
-  void _showScrollbarBriefly() {
-    _hideTimer?.cancel();
-    if (!_userScrolling) {
-      _userScrolling = true;
-      if (mounted) setState(() {});
-    }
-    _hideTimer = Timer(const Duration(milliseconds: 900), () {
-      if (!mounted) return;
-      setState(() => _userScrolling = false);
-    });
-  }
-
+  /// 高亮行永远在视口垂直正中：目标滚动量 = 该行中心到视口中心的距离。
+  /// 首尾行也一样——列表上下各留半屏的 padding，所以 clamp 不会在首行或
+  /// 末行把当前行推到边缘去。
   void _follow(int index, {bool animate = true}) {
     if (!_controller.hasClients) return;
-    final target = (index * _lineH - _controller.position.viewportDimension / 2 + _lineH / 2)
-        .clamp(0.0, _controller.position.maxScrollExtent);
+    final pos = _controller.position;
+    final target = (index * _lineH + _lineH / 2 - pos.viewportDimension / 2)
+        .clamp(pos.minScrollExtent, pos.maxScrollExtent);
     if (animate) {
       _controller.animateTo(target, duration: const Duration(milliseconds: 320), curve: Zm.curve);
     } else {
@@ -408,37 +395,33 @@ class _LyricsViewState extends State<_LyricsView> {
         if (mounted) _follow(widget.current);
       });
     }
-    return Listener(
-      onPointerSignal: (e) {
-        if (e is! PointerScrollEvent) return;
-        if (!_controller.hasClients) return;
-        final target =
-            (_controller.offset + e.scrollDelta.dy).clamp(0.0, _controller.position.maxScrollExtent);
-        _controller.jumpTo(target);
-        _showScrollbarBriefly();
-      },
-      child: ScrollConfiguration(
-        // 关掉桌面端「滚动就闪一下」的默认滚动条，换成下面自己控制的那一个。
-        behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
-        child: ShaderMask(
-          shaderCallback: (rect) => const LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [Colors.transparent, Colors.white, Colors.white, Colors.transparent],
-            stops: [0, 0.10, 0.84, 1],
-          ).createShader(rect),
-          blendMode: BlendMode.dstIn,
-          child: RawScrollbar(
-            controller: _controller,
-            // 只有用户滚动时才显示；跟唱自动滚动完全不亮。
-            thumbVisibility: _userScrolling,
-            thickness: 6,
-            radius: const Radius.circular(3),
-            thumbColor: Colors.white.withValues(alpha: 0.26),
+    return LayoutBuilder(builder: (context, box) {
+      // 上下 padding 至少半屏：首行/末行成为高亮时也能滚到正中。
+      final pad = (box.maxHeight / 2 - _lineH / 2).clamp(0.0, double.infinity);
+      return Listener(
+        onPointerSignal: (e) {
+          if (e is! PointerScrollEvent) return;
+          if (!_controller.hasClients) return;
+          final target =
+              (_controller.offset + e.scrollDelta.dy).clamp(0.0, _controller.position.maxScrollExtent);
+          _controller.jumpTo(target);
+        },
+        child: ScrollConfiguration(
+          // 关掉桌面端「滚动就闪一下」的默认滚动条：歌词区始终不显示滚动条。
+          behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+          child: ShaderMask(
+            shaderCallback: (rect) => const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Colors.transparent, Colors.white, Colors.white, Colors.transparent],
+              stops: [0, 0.10, 0.84, 1],
+            ).createShader(rect),
+            blendMode: BlendMode.dstIn,
             child: ListView.builder(
               controller: _controller,
+              physics: const ClampingScrollPhysics(),
               itemExtent: _lineH,
-              padding: EdgeInsets.symmetric(vertical: 160, horizontal: 24),
+              padding: EdgeInsets.symmetric(vertical: pad, horizontal: 24),
               itemCount: widget.lines.length,
               itemBuilder: (context, i) {
                 final on = i == widget.current;
@@ -467,8 +450,8 @@ class _LyricsViewState extends State<_LyricsView> {
             ),
           ),
         ),
-      ),
-    );
+      );
+    });
   }
 }
 

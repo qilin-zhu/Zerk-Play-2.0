@@ -25,6 +25,7 @@ class ServerMenuPanel extends StatefulWidget {
     required this.onClose,
     required this.onAdd,
     required this.onOpenMusic,
+    this.onResumeCurrent,
     this.width = 460,
     this.height = 720,
   });
@@ -39,8 +40,12 @@ class ServerMenuPanel extends StatefulWidget {
   /// Opens the manual sign-in form in "add server" mode.
   final VoidCallback onAdd;
 
-  /// Closes the menu and lands on the FnOS music tab.
+  /// Closes the menu and lands on the FnOS music home.
   final VoidCallback onOpenMusic;
+
+  /// Clicking the server that is already open: normally just dismisses the
+  /// panel, but from music mode it means "go back to my media server".
+  final VoidCallback? onResumeCurrent;
 
   final double width;
   final double height;
@@ -56,8 +61,13 @@ class _ServerMenuPanelState extends State<ServerMenuPanel> {
 
   Future<void> _signIn(SavedServer server) async {
     if (_busyId != null) return;
-    if (server.serverKey == widget.currentKey) {
-      widget.onClose();
+    // 音乐行从来不是「当前影视会话」，点它永远是进音乐界面。
+    if (server.kind != ServerKind.music && server.serverKey == widget.currentKey) {
+      (widget.onResumeCurrent ?? widget.onClose)();
+      return;
+    }
+    if (server.kind == ServerKind.music) {
+      await _openMusic(server);
       return;
     }
     setState(() {
@@ -75,6 +85,32 @@ class _ServerMenuPanelState extends State<ServerMenuPanel> {
       if (mounted) widget.onClose();
     } catch (e) {
       debugPrint('[servers] sign in failed: $e');
+      if (!mounted) return;
+      setState(() {
+        _busyId = null;
+        _error = _describe(context.l10n, e);
+      });
+    }
+  }
+
+  /// 音乐行：已凭当前设置登录就直接进音乐；存的是另一台机器（或凭据失效）
+  /// 时先重登，成功后再把整个界面切到音乐。
+  Future<void> _openMusic(SavedServer server) async {
+    final services = AppServicesScope.read(context);
+    if (services.musicSignedIn && SavedServer.normalize(services.settings.musicUrl) == SavedServer.normalize(server.url)) {
+      widget.onOpenMusic();
+      return;
+    }
+    setState(() {
+      _busyId = server.id;
+      _error = null;
+    });
+    try {
+      await services.signInMusic(server: server.url, username: server.username, password: server.password);
+      if (!mounted) return;
+      widget.onOpenMusic();
+    } catch (e) {
+      debugPrint('[servers] music sign in failed: $e');
       if (!mounted) return;
       setState(() {
         _busyId = null;
@@ -183,9 +219,10 @@ class _ServerMenuPanelState extends State<ServerMenuPanel> {
                             separatorBuilder: (_, _) => const SizedBox(height: 4),
                             itemBuilder: (context, i) {
                               final server = servers[i];
+                              final music = server.kind == ServerKind.music;
                               return _ServerRow(
                                 server: server,
-                                current: server.serverKey == widget.currentKey,
+                                current: !music && server.serverKey == widget.currentKey,
                                 busy: _busyId == server.id,
                                 dimmed: _busyId != null && _busyId != server.id,
                                 manage: _manage,
@@ -199,12 +236,6 @@ class _ServerMenuPanelState extends State<ServerMenuPanel> {
                           ),
                   ),
                   const SizedBox(height: 14),
-                  // 飞牛音乐不是媒体服务器会话，是挂在同一菜单下的独立服务：
-                  // 配置过才出现，点击切到音乐 tab（不占用侧栏位）。
-                  if (AppServicesScope.read(context).musicConfigured) ...[
-                    _MusicRow(onSelect: widget.onOpenMusic),
-                    const SizedBox(height: 14),
-                  ],
                   TvFocusable(
                     onSelect: widget.onAdd,
                     builder: (context, focused) => AnimatedContainer(
@@ -279,9 +310,12 @@ class _ServerRow extends StatelessWidget {
   final VoidCallback onSelect;
   final VoidCallback onForget;
 
+  bool get _isMusic => server.kind == ServerKind.music;
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final playing = _isMusic && MusicPlayer.instance.active && MusicPlayer.instance.current != null;
     return Opacity(
       opacity: dimmed ? 0.45 : 1,
       child: TvFocusable(
@@ -336,11 +370,27 @@ class _ServerRow extends StatelessWidget {
                                 style: Zt.caption.copyWith(fontSize: 14, color: Zc.accentSoft)),
                           ),
                         ],
+                        if (playing) ...[
+                          const SizedBox(width: 10),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: Zc.accent.withValues(alpha: 0.22),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Text(l10n.musicNowPlaying,
+                                style: Zt.caption.copyWith(fontSize: 14, color: Zc.accentSoft)),
+                          ),
+                        ],
                       ],
                     ),
                     const SizedBox(height: 5),
                     Text(
-                      '${server.kind.label} · ${server.username} · ${_ago(l10n, server.lastUsed)}',
+                      _isMusic
+                          ? [Uri.tryParse(server.url)?.host ?? server.host, server.username]
+                              .where((e) => e.isNotEmpty)
+                              .join(' · ')
+                          : '${server.kind.label} · ${server.username} · ${_ago(l10n, server.lastUsed)}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: Zt.caption.copyWith(fontSize: 16),
@@ -368,7 +418,9 @@ class _ServerRow extends StatelessWidget {
                     ),
                     child: Icon(Icons.delete_outline_rounded, size: 26, color: Zc.danger),
                   ),
-                ),
+                )
+              else if (_isMusic)
+                Icon(Icons.play_circle_outline_rounded, size: 30, color: Zc.textMuted),
             ],
           ),
         ),
@@ -384,95 +436,12 @@ class _ServerRow extends StatelessWidget {
   }
 }
 
-/// 飞牛音乐服务行：与服务器行同版式，副标题是地址 host · 音乐账号。
-class _MusicRow extends StatelessWidget {
-  const _MusicRow({required this.onSelect});
-
-  final VoidCallback onSelect;
-
-  @override
-  Widget build(BuildContext context) {
-    final services = AppServicesScope.read(context);
-    final host = Uri.tryParse(services.settings.musicUrl.trim())?.host ?? '';
-    final user = services.settings.musicUser.trim();
-    final playing = MusicPlayer.instance.active && MusicPlayer.instance.current != null;
-    return TvFocusable(
-      onSelect: onSelect,
-      builder: (context, focused) => AnimatedContainer(
-        duration: Zm.fast,
-        height: 92,
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-        decoration: BoxDecoration(
-          color: focused ? Colors.white.withValues(alpha: 0.11) : Colors.transparent,
-          borderRadius: BorderRadius.circular(18),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 54,
-              height: 54,
-              alignment: Alignment.center,
-              child: Image.asset(
-                'assets/servers/fnmusic.png',
-                width: 54,
-                height: 54,
-                fit: BoxFit.contain,
-                filterQuality: FilterQuality.medium,
-              ),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text('飞牛音乐',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Zt.label.copyWith(fontSize: 22, fontWeight: FontWeight.w700)),
-                      ),
-                      if (playing) ...[
-                        const SizedBox(width: 10),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: Zc.accent.withValues(alpha: 0.22),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Text(context.l10n.musicNowPlaying,
-                              style: Zt.caption.copyWith(fontSize: 14, color: Zc.accentSoft)),
-                        ),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 5),
-                  Text(
-                    [if (host.isNotEmpty) host, if (user.isNotEmpty) user].join(' · '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Zt.caption.copyWith(fontSize: 16),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            Icon(Icons.play_circle_outline_rounded, size: 30, color: Zc.textMuted),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// The three server marks, shipped as assets so each row carries the logo the
-/// user knows from the server's own apps.
+/// The server marks, shipped as assets so each row carries the logo the user
+/// knows from the server's own apps. 飞牛音乐 is its own service row in the list
+/// (same sort order as the media servers) with its own mark.
 String _kindAsset(ServerKind kind) => switch (kind) {
       ServerKind.emby => 'assets/servers/emby.png',
       ServerKind.jellyfin => 'assets/servers/jellyfin.png',
       ServerKind.fnos => 'assets/servers/fnos.png',
-      // 音乐服务器只活在登录页的选择行，不进菜单；此处仅为穷尽匹配。
-      ServerKind.music => 'assets/servers/fnos.png',
+      ServerKind.music => 'assets/servers/fnmusic.png',
     };

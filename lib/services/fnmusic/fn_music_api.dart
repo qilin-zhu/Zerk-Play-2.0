@@ -226,11 +226,17 @@ final class FnMusicSearchResult {
     required this.songs,
     required this.albums,
     required this.artists,
+    this.playlists = const [],
   });
 
   final List<FnMusicSong> songs;
   final List<FnMusicAlbum> albums;
   final List<FnMusicArtist> artists;
+
+  /// 服务端没有歌单搜索接口：在已加载的歌单列表里按名字（不区分大小写）筛。
+  final List<FnMusicPlaylist> playlists;
+
+  bool get isEmpty => songs.isEmpty && albums.isEmpty && artists.isEmpty && playlists.isEmpty;
 }
 
 Map<Object?, Object?> _asMap(Object? v) => v is Map ? v : const {};
@@ -638,12 +644,43 @@ final class FnMusicApi {
     final songs = get('/api/v1/search/track', query: {'q': q, 'page': '1', 'size': '30'});
     final albums = get('/api/v1/search/album', query: {'q': q, 'page': '1', 'size': '20'});
     final artists = get('/api/v1/search/artist', query: {'q': q, 'page': '1', 'size': '20'});
+    final lists = _playlistCache();
     final r = await (songs, albums, artists).wait;
+    final needle = q.trim().toLowerCase();
+    List<FnMusicPlaylist> playlists = const [];
+    if (needle.isNotEmpty) {
+      try {
+        playlists = (await lists).where((p) => p.name.toLowerCase().contains(needle)).take(20).toList();
+      } catch (e) {
+        // 歌单匹配是锦上添花，歌单接口挂了不能拖垮歌曲/歌手/专辑的结果。
+        _debug('[fnmusic] playlist search 失败: $e');
+      }
+    }
     return FnMusicSearchResult(
       songs: _listOf(r.$1, mapFnMusicSong),
       albums: _listOf(r.$2, mapFnMusicAlbum),
       artists: _listOf(r.$3, mapFnMusicArtist),
+      playlists: playlists,
     );
+  }
+
+  /// 歌单列表在搜索时需要多次比对，缓存一分钟，避免每敲一个字拉一次列表。
+  Future<List<FnMusicPlaylist>>? _lists;
+  DateTime _listsAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  Future<List<FnMusicPlaylist>> _playlistCache() {
+    final fresh = DateTime.now().difference(_listsAt) < const Duration(minutes: 1);
+    final pending = _lists;
+    if (pending != null && fresh) return pending;
+    _listsAt = DateTime.now();
+    final next = playlists();
+    _lists = next;
+    // 失败不缓存：下次搜索重新拉。
+    next.catchError((Object _) {
+      _lists = null;
+      return const <FnMusicPlaylist>[];
+    });
+    return next;
   }
 
   /// LRC 原文；没有歌词或接口出错都返回空串（歌词页自己降级）。

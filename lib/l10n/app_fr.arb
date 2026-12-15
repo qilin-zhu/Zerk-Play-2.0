@@ -763,6 +763,16 @@
   "musicPause": "Pause",
   "musicNext": "Titre suivant",
   "musicPrevious": "Titre précédent",
-  "musicNowPlaying": "Lecture en cours"
+  "musicNowPlaying": "Lecture en cours",
+  "musicRecent": "Récents",
+  "musicAlbums": "Albums",
+  "musicArtists": "Artistes",
+  "musicGenres": "Genres",
+  "musicPlaylists": "Playlists",
+  "musicSongs": "Titres",
+  "musicSearchHint": "Rechercher titres, artistes, albums, playlists",
+  "musicSearchEmpty": "Saisissez pour rechercher",
+  "musicNoResults": "Aucun résultat pour « {query} ».",
+  "@musicNoResults": {"placeholders": {"query": {"type": "String"}}}
 
 }

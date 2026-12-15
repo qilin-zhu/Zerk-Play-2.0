@@ -18,19 +18,28 @@ import 'fn_music_player_page.dart';
 class FnMusicDetailPage extends StatefulWidget {
   const FnMusicDetailPage.album(this.album, {super.key})
       : artist = null,
-        playlist = null;
+        playlist = null,
+        genre = null;
 
   const FnMusicDetailPage.artist(this.artist, {super.key})
       : album = null,
-        playlist = null;
+        playlist = null,
+        genre = null;
 
   const FnMusicDetailPage.playlist(this.playlist, {super.key})
       : album = null,
-        artist = null;
+        artist = null,
+        genre = null;
+
+  const FnMusicDetailPage.genre(this.genre, {super.key})
+      : album = null,
+        artist = null,
+        playlist = null;
 
   final FnMusicAlbum? album;
   final FnMusicArtist? artist;
   final FnMusicPlaylist? playlist;
+  final FnMusicGenre? genre;
 
   @override
   State<FnMusicDetailPage> createState() => _FnMusicDetailPageState();
@@ -41,7 +50,7 @@ class _FnMusicDetailPageState extends State<FnMusicDetailPage> {
   String? _error;
   bool _busy = true;
 
-  String get _title => widget.album?.name ?? widget.artist?.name ?? widget.playlist?.name ?? '';
+  String get _title => widget.album?.name ?? widget.artist?.name ?? widget.playlist?.name ?? widget.genre?.name ?? '';
 
   String? get _coverId => widget.album?.coverId ?? widget.artist?.coverId;
 
@@ -63,6 +72,7 @@ class _FnMusicDetailPageState extends State<FnMusicDetailPage> {
         FnMusicDetailPage(:final album) when album != null => await api.albumSongs(album.id),
         FnMusicDetailPage(:final artist) when artist != null => await api.artistSongs(artist.id),
         FnMusicDetailPage(:final playlist) when playlist != null => await api.playlistSongs(playlist.id),
+        FnMusicDetailPage(:final genre) when genre != null => await api.genreSongs(genre.id, name: genre.name),
         _ => throw StateError('no kind'),
       };
       if (!mounted) return;
@@ -100,6 +110,7 @@ class _FnMusicDetailPageState extends State<FnMusicDetailPage> {
       FnMusicDetailPage(:final album) when album != null => album.artist,
       FnMusicDetailPage(:final playlist) when playlist != null =>
         l10n.musicTrackCount(playlist.trackCount),
+      FnMusicDetailPage(:final genre) when genre != null => l10n.musicTrackCount(genre.trackCount),
       _ => '',
     };
     return Scaffold(
