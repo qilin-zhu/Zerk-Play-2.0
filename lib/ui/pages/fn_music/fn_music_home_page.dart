@@ -39,6 +39,9 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   /// 真的起播（roam-start 失败、或播放内核起不来时为 false）。
   Future<bool> playRoam() => _playRoam();
 
+  /// initState 里登记的 AppServices 引用（dispose 时用来清 [musicHome]）。
+  AppServices? _services;
+
   List<FnMusicAlbum>? _albums;
 
   /// 网页版首页的歌单区块读的就是服务端这几条在线歌单（每日推荐 / 猜你喜欢 /
@@ -63,7 +66,10 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     // 语音「播放音乐」由 hub_control 通过 [AppServices.musicHome] 调用本页的
     // playRoam——和用户按「漫游」同一段代码。这里不依赖 context 的
     // InheritedWidget：AppServicesScope.read 在 initState 里本来就能读。
-    AppServicesScope.read(context).musicHome = this;
+    // 这里拿一次存起来：dispose 里不能再查 InheritedWidget（元素已失活）。
+    final services = AppServicesScope.read(context);
+    _services = services;
+    services.musicHome = this;
     AppLog.write('[fnmusic] home build rows-v1');
     MusicPlayer.instance.addListener(_bump);
     _syncLrc();
@@ -73,7 +79,8 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   @override
   void dispose() {
     MusicPlayer.instance.removeListener(_bump);
-    if (AppServicesScope.read(context).musicHome == this) AppServicesScope.read(context).musicHome = null;
+    if (identical(_services?.musicHome, this)) _services?.musicHome = null;
+    _services = null;
     _nowPlaying.dispose();
     super.dispose();
   }
