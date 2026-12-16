@@ -33,6 +33,27 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
   MusicRepeat _repeat = MusicRepeat.all;
   final _random = math.Random();
 
+  /// 漫游状态（非 null 表示当前队列是漫游队列）。
+  ///
+  /// 漫游不是「一次性拿一批歌单」：服务端 roam-start 只给当前一首，之后
+  /// 每要一首都得带上次的 roamId 调 roam-next（roamId 是这条链的游标）。
+  /// 所以队列只有这一首，播完 / 点下一首时按 [_roamRoamId] 向服务端要下一首、
+  /// 追加进队列再前进——否则播完一首就停（或列表循环把这一首重播）。
+  String? _roamRoamId;
+
+  /// 漫游的上一首栈：roam-previous 同样要退回之后的 roamId，所以要记住
+  /// 每个位置各自的游标。往回走时出栈。
+  final List<String> _roamHistory = [];
+
+  /// 连续要歌的计数：只在服务端返回 null 时用来兜底，正常情况不用。
+  int _roamMissStreak = 0;
+
+  /// 「上一首」退一步时刚离开的游标：紧接着的「下一首」若回到它就不该再记历史。
+  String? _roamPopped;
+
+  /// 当前队列是不是漫游队列。
+  bool get roaming => _roamRoamId != null;
+
   List<FnMusicSong> get queue => _queue;
 
   int get index => _index;
@@ -54,15 +75,15 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
   FnMusicSong? get current => (_index >= 0 && _index < _queue.length) ? _queue[_index] : null;
 
   /// 还能不能往下走。列表循环模式下队尾永远有下一首（回到队首）；
-  /// 随机模式下队列不止一首就能跳。
-  bool get hasNext => switch (_repeat) {
+  /// 随机模式下队列不止一首就能跳。漫游永远有「下一首」（向服务端要）。
+  bool get hasNext => _roamRoamId != null || switch (_repeat) {
         MusicRepeat.all => _queue.length > 1,
         MusicRepeat.one => false,
         MusicRepeat.shuffle => _queue.length > 1,
       } ||
       _index + 1 < _queue.length;
 
-  bool get hasPrev => switch (_repeat) {
+  bool get hasPrev => _roamRoamId != null || switch (_repeat) {
         MusicRepeat.all => _queue.length > 1,
         MusicRepeat.one => false,
         MusicRepeat.shuffle => _queue.length > 1,
@@ -121,9 +142,31 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
   Future<void> playQueue(List<FnMusicSong> songs, {required int index, required FnMusicApi api}) async {
     if (index < 0 || index >= songs.length) return;
     if (identical(songs, _queue) && index == _index && current != null && !_failed && !_loading) return;
+    _roamRoamId = null;
+    _roamHistory.clear();
+    _roamMissStreak = 0;
+    _roamPopped = null;
     _queue = List.of(songs);
     _api = api;
     await _openAt(index);
+  }
+
+  /// 开始漫游：[first] 是 roam-start 给的当前曲与 roamId。
+  ///
+  /// 漫游队列只有服务端这一首，后面每首都在播完（或点下一首）时向服务端
+  /// 要。重复点同一个 roamId 不重启。返回是否真的起播了。
+  Future<bool> startRoam(FnMusicRoam first, {required FnMusicApi api}) async {
+    if (_roamRoamId == first.roamId && first.roamId.isNotEmpty && current?.id == first.current.id && !_failed && !_loading) {
+      return true;
+    }
+    _roamRoamId = first.roamId;
+    _roamHistory.clear();
+    _roamMissStreak = 0;
+    _queue = [first.current];
+    _index = 0;
+    _api = api;
+    await _openAt(0);
+    return !_failed && current != null;
   }
 
   /// 跳到队列里第 [index] 首（队列面板点选用）。切歌不动播放模式。
@@ -140,6 +183,10 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
   /// 测试钩子：直接给队列塞一首歌并把「起播时刻」重置，绕过真实播放内核。
   @visibleForTesting
   void debugSeedQueue(List<FnMusicSong> songs, {int index = 0, FnMusicApi? api}) {
+    _roamRoamId = null;
+    _roamHistory.clear();
+    _roamMissStreak = 0;
+    _roamPopped = null;
     _queue = List.of(songs);
     _api = api;
     _index = songs.isEmpty ? -1 : index;
@@ -315,7 +362,11 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
   }
 
   Future<void> next() async {
-    if (_queue.isEmpty) return;
+    if (_queue.isEmpty && !roaming) return;
+    if (roaming) {
+      await _roamAdvance();
+      return;
+    }
     switch (_repeat) {
       case MusicRepeat.one:
         // 单曲循环：自动连播时才回头重放，手动点「下一首」仍然前进
@@ -348,7 +399,12 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
   }
 
   /// 自动连播（ended 事件）专用：单曲循环会回头重放，其余同 [next]。
+  /// 漫游不受单曲循环影响：漫游的意义就是一直换歌，服务端给什么放什么。
   Future<void> _autoAdvance() async {
+    if (roaming) {
+      await _roamAdvance();
+      return;
+    }
     if (_repeat == MusicRepeat.one) {
       await restart();
       return;
@@ -356,8 +412,137 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
     await next();
   }
 
+  /// 向服务端要漫游的下一首：带当前 roamId 调 roam-next，追加进队列后前进。
+  ///
+  /// 服务端回的 `current` 既是下一首，也带回了下一步要用的 roamId——本地
+  /// 预取的 `next` 只是候选，不能直接拿来播（roamId 没推进服务端不认）。
+  /// 要不到歌就停在这一首（不循环重播，也不假装「没有下一首」卡在按钮上）。
+  Future<void> _roamAdvance() async {
+    final roamId = _roamRoamId;
+    final api = _api;
+    if (roamId == null || api == null || _loading) return;
+    final history = _roamHistory;
+    final popped = _roamPopped;
+    _roamPopped = null;
+    _loading = true;
+    notifyListeners();
+    FnMusicRoam? roam;
+    try {
+      roam = await api.roamNext(roamId);
+    } catch (e) {
+      debugPrint('[fnmusic] roam-next failed: $e');
+    }
+    if (_roamRoamId != roamId) {
+      // 等结果期间用户已经退出 / 换了普通队列 / 重启了漫游。
+      _loading = false;
+      notifyListeners();
+      return;
+    }
+    if (history.isEmpty || history.last != roamId) {
+      history.add(roamId);
+      // 刚退回的那一步不该再当历史（否则来回点会越长越长）。
+      if (popped != null && history.isNotEmpty && history.last == popped) history.removeLast();
+    }
+    _loading = false;
+    if (roam == null) {
+      _roamMissStreak++;
+      debugPrint('[fnmusic] roam-next returned nothing');
+      notifyListeners();
+      if (_roamMissStreak >= 2) {
+        await _roamEnd();
+      }
+      return;
+    }
+    _roamMissStreak = 0;
+    _roamRoamId = roam.roamId;
+    _queue = [..._queue, roam.current];
+    if (_player == null) {
+      // 测试里没有内核：没有内核时 _openAt 会提前返回，游标停在原地——
+      // 把落位在这里做了，否则合并后 index 永远指向上一首。
+      _index = _queue.length - 1;
+      notifyListeners();
+    } else {
+      await _openAt(_queue.length - 1);
+    }
+  }
+
+  /// 漫游的上一首：有历史就回上一条（把它的游标推回栈顶，不新增队列项），
+  /// 没历史才调 roam-previous 让服务端给（此时把当前游标记下来，下次「下一首」
+  /// 还能回来）。
+  Future<void> _roamBack() async {
+    final roamId = _roamRoamId;
+    final api = _api;
+    if (roamId == null || api == null || _loading) return;
+    if (_roamHistory.isNotEmpty) {
+      final prev = _roamHistory.removeLast();
+      _roamPopped = roamId;
+      _roamRoamId = prev;
+      _roamMissStreak = 0;
+      final back = _index > 0 ? _index - 1 : _index;
+      if (_player == null) {
+        _index = back;
+        notifyListeners();
+      } else {
+        await _openAt(back);
+      }
+      return;
+    }
+    _loading = true;
+    notifyListeners();
+    FnMusicRoam? roam;
+    try {
+      roam = await api.roamPrevious(roamId);
+    } catch (e) {
+      debugPrint('[fnmusic] roam-previous failed: $e');
+    }
+    if (_roamRoamId != roamId) {
+      _loading = false;
+      notifyListeners();
+      return;
+    }
+    _loading = false;
+    if (roam == null) {
+      notifyListeners();
+      await restart();
+      return;
+    }
+    // 服务端给了更早的一首（通常就是队列里前一条）。按歌 id 找已有的那项，
+    // 找不到才追加；找到就跳过去，并把当前游标记到历史，方便再往前走。
+    final earlier = roam;
+    final at = _queue.indexWhere((s) => s.id == earlier.current.id);
+    var existing = at >= 0 && at <= _index ? at : -1;
+    _roamPopped = roamId;
+    _roamRoamId = earlier.roamId;
+    _roamMissStreak = 0;
+    if (existing < 0) {
+      _queue = [..._queue, earlier.current];
+      existing = _queue.length - 1;
+    }
+    if (_player == null) {
+      _index = existing;
+      notifyListeners();
+    } else if (existing != _index) {
+      await _openAt(existing);
+    } else {
+      notifyListeners();
+    }
+  }
+
+  /// 连续要不到歌：退出漫游状态，保留当前这首在队列里。
+  Future<void> _roamEnd() async {
+    _roamRoamId = null;
+    _roamHistory.clear();
+    _roamMissStreak = 0;
+    _roamPopped = null;
+    notifyListeners();
+  }
+
   Future<void> previous() async {
-    if (_queue.isEmpty) return;
+    if (_queue.isEmpty && !roaming) return;
+    if (roaming) {
+      await _roamBack();
+      return;
+    }
     if (_repeat == MusicRepeat.shuffle && _queue.length > 1) {
       var pick = _index;
       while (pick == _index) {
@@ -391,9 +576,32 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
   /// 退出音乐会话（设置里断开）时调用。
   Future<void> clear() async {
     await _player?.stop();
+    _roamRoamId = null;
+    _roamHistory.clear();
+    _roamMissStreak = 0;
+    _roamPopped = null;
     _queue = const [];
     _index = -1;
     notifyListeners();
+  }
+
+  /// 测试钩子：手动触发一次自动连播（等价于内核回报 ended）。
+  @visibleForTesting
+  Future<void> autoAdvanceForTest() => _autoAdvance();
+
+  /// 测试钩子：绕过真实内核直接进入漫游状态（种子当前曲 + roamId）。
+  @visibleForTesting
+  void debugSeedRoam(FnMusicRoam first, {FnMusicApi? api}) {
+    _queue = [first.current];
+    _index = 0;
+    _api = api;
+    _roamRoamId = first.roamId;
+    _roamHistory.clear();
+    _roamMissStreak = 0;
+    _loading = false;
+    _failed = false;
+    _fakePosition = null;
+    _resetReport();
   }
 
   @override

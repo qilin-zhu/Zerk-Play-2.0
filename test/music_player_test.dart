@@ -91,6 +91,133 @@ void main() {
     expect(player.volume, 1.0);
   });
 
+  group('漫游队列（roam-start / roam-next）', () {
+    /// 一个极简的假漫游后端：start 给 s1，next 按 roamId 链给 s2、s3…，
+    /// 走到 album(0) 之后返回 null（模拟服务端没歌可给）。
+    FnMusicApi fakeRoamApi(List<String> nextCalls, {List<String>? prevCalls}) {
+      var seq = 1;
+      return FnMusicApi(
+        baseUrl: 'http://nas:5666',
+        client: MockClient((request) async {
+          final p = request.url.path;
+          if (p.endsWith('/track/roam-next')) {
+            nextCalls.add(request.url.queryParameters['relativeRoamId'] ?? '');
+            if (seq >= 3) {
+              return http.Response(jsonEncode({'code': 0, 'data': null}), 200,
+                  headers: {'content-type': 'application/json; charset=utf-8'});
+            }
+            seq++;
+            return http.Response(
+                jsonEncode({
+                  'code': 0,
+                  'data': {
+                    'current': {
+                      'track': {'guid': 's$seq', 'title': 'Song $seq', 'duration': 200},
+                      'roamId': 'r$seq',
+                    },
+                    'next': null,
+                    'previous': null,
+                  },
+                }),
+                200,
+                headers: {'content-type': 'application/json; charset=utf-8'});
+          }
+          if (p.endsWith('/track/roam-previous')) {
+            prevCalls?.add(request.url.queryParameters['relativeRoamId'] ?? '');
+            return http.Response(jsonEncode({'code': 0, 'data': null}), 200,
+                headers: {'content-type': 'application/json; charset=utf-8'});
+          }
+          return http.Response(jsonEncode({'code': 0, 'data': null}), 200,
+              headers: {'content-type': 'application/json; charset=utf-8'});
+        }),
+      );
+    }
+
+    test('漫游只有一首也能「下一首」：roam-next 追加进队列', () async {
+      final p = MusicPlayer.instance;
+      final calls = <String>[];
+      final api = fakeRoamApi(calls);
+      p.debugSeedRoam(FnMusicRoam(current: song(1), roamId: 'r1', next: FnMusicRoamEntry(song: song(2), roamId: 'r2')), api: api);
+      expect(p.roaming, isTrue);
+      expect(p.hasNext, isTrue);
+      expect(p.queue, hasLength(1));
+
+      await p.next();
+      expect(calls, ['r1']);
+      // next 走的是回落链：没有内核时 _openAt 会 failed，但队列已经追加了。
+      expect(p.queue.map((e) => e.id), ['s1', 's2']);
+      expect(p.index, 1);
+    });
+
+    test('播完（ended）自动 roam-next 连续随机', () async {
+      final p = MusicPlayer.instance;
+      final calls = <String>[];
+      final api = fakeRoamApi(calls);
+      p.debugSeedRoam(FnMusicRoam(current: song(1), roamId: 'r1'), api: api);
+      // 走自动连播：等价于内核回报 ended。
+      await p.autoAdvanceForTest();
+      expect(calls, ['r1']);
+      expect(p.current?.id, 's2');
+      await p.autoAdvanceForTest();
+      expect(calls, ['r1', 'r2']);
+      expect(p.current?.id, 's3');
+    });
+
+    test('单曲循环不影响漫游：照样向服务端要下一首', () async {
+      final p = MusicPlayer.instance;
+      // 先转到 one：all → one 一次。
+      while (p.repeat != MusicRepeat.one) {
+        p.cycleRepeat();
+      }
+      final calls = <String>[];
+      final api = fakeRoamApi(calls);
+      p.debugSeedRoam(FnMusicRoam(current: song(1), roamId: 'r1'), api: api);
+      await p.autoAdvanceForTest();
+      expect(calls, ['r1']);
+      expect(p.current?.id, 's2');
+      while (p.repeat != MusicRepeat.all) {
+        p.cycleRepeat();
+      }
+    });
+
+    test('服务端连续要不到歌时退出漫游，不卡在循环里', () async {
+      final p = MusicPlayer.instance;
+      final calls = <String>[];
+      final api = fakeRoamApi(calls);
+      // 游标 r9：假后端第三次起就返回 null，这里让它一路 null。
+      p.debugSeedRoam(FnMusicRoam(current: song(1), roamId: 'r9'), api: api);
+      await p.next(); // s2
+      await p.next(); // s3
+      await p.next(); // null
+      await p.next(); // null → 退出漫游
+      expect(p.roaming, isFalse);
+      expect(p.queue.map((e) => e.id), ['s1', 's2', 's3']);
+    });
+
+    test('上一首：有历史就退回上一条，不再向服务端要', () async {
+      final p = MusicPlayer.instance;
+      final calls = <String>[];
+      final prevCalls = <String>[];
+      final api = fakeRoamApi(calls, prevCalls: prevCalls);
+      p.debugSeedRoam(FnMusicRoam(current: song(1), roamId: 'r1'), api: api);
+      await p.next(); // s2 @ r2
+      await p.previous(); // 回 s1
+      expect(prevCalls, isEmpty);
+      expect(p.index, 0);
+      expect(p.queue.map((e) => e.id), ['s1', 's2']);
+    });
+
+    test('普通队列不受漫游影响：playQueue 清掉漫游状态', () async {
+      final p = MusicPlayer.instance;
+      final calls = <String>[];
+      final api = fakeRoamApi(calls);
+      p.debugSeedRoam(FnMusicRoam(current: song(1), roamId: 'r1'), api: api);
+      expect(p.roaming, isTrue);
+      await p.playQueue([song(7), song(8)], index: 0, api: api);
+      expect(p.roaming, isFalse);
+    });
+  });
+
   group('播放事件上报（track_play）', () {
     late List<Map<String, dynamic>> reports;
     late FnMusicApi api;

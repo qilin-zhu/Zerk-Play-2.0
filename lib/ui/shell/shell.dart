@@ -121,6 +121,12 @@ class _ShellState extends State<Shell> {
   /// 导航（搜索 / 首页 / 收藏 / 最近 / 专辑 / 歌手 / 风格），页面也都换成
   /// 音乐页面。没配音乐服务器就不能留在音乐模式里。
   bool _musicMode = false;
+
+  /// 音乐模式变了就更新全局标记（不触发重建，监听者在帧后读）。
+  set _musicModeValue(bool v) {
+    _musicMode = v;
+    if (RemoteNav.musicModeNotifier.value != v) RemoteNav.musicModeNotifier.value = v;
+  }
   final _railZoneKey = GlobalKey();
   final _pageZoneKeys = {for (final t in ShellTab.values) t: GlobalKey()};
   bool _railFocused = false;
@@ -155,6 +161,7 @@ class _ShellState extends State<Shell> {
     super.initState();
     AppLog.write('[shell] build server-menu-v2 (dropdown below the mark, glass panel, brand icons)');
     RemoteNav.homeTicks.addListener(_remoteHome);
+    RemoteNav.musicTicks.addListener(_remoteMusic);
     if (kReleaseMode && Updater.supported) {
       Future.delayed(const Duration(seconds: 5), () => mounted ? checkForUpdate(context) : null);
     }
@@ -167,6 +174,21 @@ class _ShellState extends State<Shell> {
     if (_menuOpen) _closeMenu();
     Navigator.maybeOf(context)?.popUntil((r) => r.isFirst);
     _select(ShellTab.home);
+  }
+
+  /// 语音「播放音乐」：先把压在上面的页面退掉，再切到飞牛音乐模式。
+  /// 没配音乐服务器就不动（hub 那边已经回了「没配音乐服务器」）。
+  void _remoteMusic() {
+    if (!mounted) return;
+    if (!_services.musicConfigured) return;
+    AppLog.write('[hub] remote: open music');
+    if (_menuOpen) _closeMenu();
+    Navigator.maybeOf(context)?.popUntil((r) => r.isFirst);
+    setState(() {
+      _musicModeValue = true;
+      _tab = ShellTab.home;
+      _visited.add(ShellTab.home);
+    });
   }
 
   @override
@@ -267,6 +289,7 @@ class _ShellState extends State<Shell> {
   @override
   void dispose() {
     RemoteNav.homeTicks.removeListener(_remoteHome);
+    RemoteNav.musicTicks.removeListener(_remoteMusic);
     unawaited(_roomSub?.cancel());
     playbackActiveNotifier.removeListener(_onPlayback);
     _services.libraryChanged.removeListener(_scheduleTvHome);
@@ -444,7 +467,7 @@ class _ShellState extends State<Shell> {
   void _openMusic() {
     _closeMenu(restoreFocus: false);
     setState(() {
-      _musicMode = true;
+      _musicModeValue = true;
       _tab = ShellTab.home;
       _visited.add(ShellTab.home);
     });
@@ -454,7 +477,7 @@ class _ShellState extends State<Shell> {
   void _exitMusic() {
     if (!_musicMode) return;
     setState(() {
-      _musicMode = false;
+      _musicModeValue = false;
       _tab = ShellTab.home;
       _visited.add(ShellTab.home);
     });
@@ -480,7 +503,7 @@ class _ShellState extends State<Shell> {
   Widget build(BuildContext context) {
     final services = AppServicesScope.of(context);
     // 音乐服务器退出登录了就不能留在音乐模式里（否则侧栏/页面都是空的）。
-    if (_musicMode && !services.musicConfigured) _musicMode = false;
+    if (_musicMode && !services.musicConfigured) _musicModeValue = false;
     final tabs = _tabs(services);
     if (!tabs.contains(_tab)) _tab = tabs.contains(ShellTab.home) ? ShellTab.home : tabs.first;
 

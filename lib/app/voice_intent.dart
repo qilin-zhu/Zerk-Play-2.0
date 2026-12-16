@@ -107,6 +107,9 @@ VoiceIntent? parseVoiceIntent(String raw) {
   if (has(const ['在放什么', '播放状态', '放的是什么', '什么情况'])) {
     return const VoiceIntent('status');
   }
+  // 「播放音乐」= 飞牛音乐漫游（hub 的 parseVoice 先认，这里保持一致，诊断页
+  // 「模拟语音」打字也要落到同一个 action）。
+  if (_isMusicRoam(text)) return const VoiceIntent('music');
   if (has(const ['停止播放', '退出播放', '关掉播放', '别放了'])) {
     return const VoiceIntent('stop');
   }
@@ -181,4 +184,21 @@ VoiceIntent? parseVoiceIntent(String raw) {
     return null;
   }
   return VoiceIntent('search', query);
+}
+
+/// 「播放音乐」这类泛听口令：意思是放点歌（飞牛音乐漫游），不是搜一部片。
+/// 说的是放歌而不是具体歌名/片子：「播放音乐之声」是片名，不能吞；
+/// 「放首歌」「来点音乐」「放点音乐听」都算。
+bool _isMusicRoam(String text) {
+  const exact = ['播放音乐', '放音乐', '听音乐', '来点音乐', '放点音乐', '放首歌', '来首歌', '听歌'];
+  for (final w in exact) {
+    if (text == w) return true;
+  }
+  // 「放首歌听听」「来点音乐吧」：带了语气助词/重复动词，仍是不带歌名的泛听。
+  if (text.startsWith('播放音乐') || text.startsWith('放首') || text.startsWith('来点音乐') ||
+      text.startsWith('来首') || text.startsWith('放点音乐')) {
+    final rest = text.substring(text.startsWith('播放音乐') ? 4 : 2);
+    if (RegExp(r'^[个点首些声下歌曲吧啊呢呀嘛哦了听听放放]*$').hasMatch(rest)) return true;
+  }
+  return false;
 }

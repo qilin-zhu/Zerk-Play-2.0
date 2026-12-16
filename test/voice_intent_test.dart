@@ -98,6 +98,14 @@ void main() {
       expect(parseVoiceIntent('声音小一点')?.arg, '-10');
     });
 
+    test('播放音乐 → 飞牛音乐漫游', () {
+      expect(parseVoiceIntent('播放音乐')?.action, 'music');
+      expect(parseVoiceIntent('放首歌')?.action, 'music');
+      expect(parseVoiceIntent('来点音乐吧')?.action, 'music');
+      // 带片名的不算泛听，照旧去搜。
+      expect(parseVoiceIntent('播放音乐之声')?.action, 'search');
+    });
+
     test('空句与纯动词不产生指令', () {
       expect(parseVoiceIntent(''), isNull);
       expect(parseVoiceIntent('   '), isNull);

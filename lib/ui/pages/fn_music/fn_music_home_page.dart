@@ -35,6 +35,10 @@ class FnMusicHomePage extends StatefulWidget {
 }
 
 class _FnMusicHomePageState extends State<FnMusicHomePage> {
+  /// 对外（语音指令）的开漫游入口：开始漫游并进播放页。返回值表示有没有
+  /// 真的起播（roam-start 失败、或播放内核起不来时为 false）。
+  Future<bool> playRoam() => _playRoam();
+
   List<FnMusicAlbum>? _albums;
 
   /// 网页版首页的歌单区块读的就是服务端这几条在线歌单（每日推荐 / 猜你喜欢 /
@@ -56,6 +60,10 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   @override
   void initState() {
     super.initState();
+    // 语音「播放音乐」由 hub_control 通过 [AppServices.musicHome] 调用本页的
+    // playRoam——和用户按「漫游」同一段代码。这里不依赖 context 的
+    // InheritedWidget：AppServicesScope.read 在 initState 里本来就能读。
+    AppServicesScope.read(context).musicHome = this;
     AppLog.write('[fnmusic] home build rows-v1');
     MusicPlayer.instance.addListener(_bump);
     _syncLrc();
@@ -65,6 +73,7 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   @override
   void dispose() {
     MusicPlayer.instance.removeListener(_bump);
+    if (AppServicesScope.read(context).musicHome == this) AppServicesScope.read(context).musicHome = null;
     _nowPlaying.dispose();
     super.dispose();
   }
@@ -165,17 +174,23 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   void _openLibrary(FnMusicLibraryKind kind) =>
       Navigator.of(context).push(tvRoute(FnMusicLibraryPage(kind: kind), name: 'fnmusic:library:${kind.name}'));
 
-  /// 漫游：服务端 roam-start 给一首当前曲，再把它当队列播起来并进播放页。
-  Future<void> _playRoam() async {
+  /// 漫游：服务端 roam-start 给一首当前曲和下一次要带的 roamId，之后每首
+  /// 都由 [MusicPlayer.startRoam] 在播完时调 roam-next 向服务端要（不是把
+  /// 这一首当单曲队列循环——那只会一直放同一首）。
+  Future<bool> _playRoam() async {
     final api = AppServicesScope.read(context).music;
-    if (api == null) return;
+    if (api == null) return false;
     final roam = await api.roamStart();
-    if (!mounted) return;
+    if (!mounted) return false;
     if (roam == null) {
       AppLog.write('[fnmusic] roam-start returned nothing');
-      return;
+      return false;
     }
-    await _playAll([roam.current]);
+    final ok = await MusicPlayer.instance.startRoam(roam, api: api);
+    if (!ok || !mounted) return false;
+    unawaited(Navigator.of(context, rootNavigator: true)
+        .push(tvRoute(const FnMusicPlayerPage(), name: 'fnmusic:player')));
+    return true;
   }
 
   /// 收藏页的「立即播放」：拉一份收藏直接起播。

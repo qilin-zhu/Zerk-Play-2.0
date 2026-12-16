@@ -9,6 +9,7 @@ import '../core/fnos/fnos_client.dart';
 import '../core/fnos/fnos_item.dart';
 import '../core/log/app_log.dart';
 import '../playback/fnos_playback.dart';
+import '../playback/music/music_player.dart';
 import '../playback/playback_bus.dart';
 import '../ui/core/navigation.dart';
 import '../ui/core/playback_launcher.dart';
@@ -159,6 +160,8 @@ final class HubControl {
           ok = await _searchOrPlay(arg);
         case 'continue':
           ok = await _continueWatching(arg);
+        case 'music':
+          ok = await _playMusic();
         case 'nav':
           ok = _nav(arg);
         default:
@@ -173,6 +176,7 @@ final class HubControl {
     final detailed = action == 'search' ||
         action == 'play' ||
         action == 'continue' ||
+        action == 'music' ||
         (action == 'resume' && arg.trim().isNotEmpty);
     final text = note ??
         (ok
@@ -273,6 +277,74 @@ final class HubControl {
     unawaited(VoiceSearchPage.open(ctx));
     // 只有一条命中的时候没有可选编号，直接播掉，省一句。
     if (session.hits.length == 1) return _play(ctx, session.hits.first.item);
+    return true;
+  }
+
+  /// 语音「播放音乐」：切到飞牛音乐模式 → 首页等它就绪 → 调 roam-start
+  /// 让播放器开漫游，最后把歌曲播放页推到最上面。
+  ///
+  /// 和 [_play] 一样要等视频先退干净：视频播放页压在栈上时漫游起的歌
+  /// 会被 `TrailerPlayer.stopAll()` 压掉（见 [MusicPlayer] 文件头）。
+  Future<bool> _playMusic() async {
+    final nav = DoubleBack.navigator;
+    final ctx = nav?.currentContext;
+    if (nav == null || ctx == null || !ctx.mounted) {
+      lastEvent.value = '界面还没准备好，稍后再试';
+      return false;
+    }
+    final services = AppServicesScope.read(ctx);
+    final api = services.music;
+    if (api == null || !services.musicSignedIn) {
+      lastEvent.value = '还没有登录飞牛音乐，先在设置里配好音乐服务器';
+      return false;
+    }
+    if (playbackActive) {
+      PlaybackBus.stop();
+      for (var i = 0; i < 24 && playbackActive; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
+    }
+    if (playbackActive) {
+      lastEvent.value = '上一个播放还没退出，稍后再试';
+      return false;
+    }
+    // 视频停了，音乐内核可能还在：先清掉，免得第一首歌的音频和视频收尾打架。
+    await MusicPlayer.instance.clear();
+
+    RemoteNav.openMusic();
+    // 等外壳真的切到音乐模式，而不是按「大概切好了」猜。
+    var modeReady = false;
+    var home = services.musicHome;
+    for (var i = 0; i < 40 && !(modeReady && home != null); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      modeReady = RemoteNav.musicModeNotifier.value == true;
+      home = services.musicHome;
+    }
+    if (!modeReady) {
+      lastEvent.value = '没切到飞牛音乐界面，稍后再试';
+      return false;
+    }
+    if (home == null) {
+      lastEvent.value = '飞牛音乐首页没有就绪，稍后再试';
+      return false;
+    }
+    // 首页那个「漫游」入口和用户点按钮是同一条路：roam-start → startRoam
+    // （后续 roam-next 自动续播）→ 把播放页推上来。用鸭子类型调，避免
+    // hub_control ↔ ui 相互 import。
+    final dynamic page = home;
+    final bool started;
+    try {
+      started = await page.playRoam() as bool;
+    } catch (e) {
+      AppLog.write('[hub] control: music playRoam failed: $e');
+      lastEvent.value = '漫游没能开始：${_short(e)}';
+      return false;
+    }
+    if (!started) {
+      lastEvent.value = '漫游没能开始（音乐服务器没返回可播的歌曲）';
+      return false;
+    }
+    lastEvent.value = '正在漫游播放 ${MusicPlayer.instance.current?.title ?? '音乐'}';
     return true;
   }
 

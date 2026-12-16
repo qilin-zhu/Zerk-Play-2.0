@@ -261,6 +261,11 @@ final class AppServices extends ChangeNotifier {
 
   bool get musicSignedIn => (music?.token?.isNotEmpty ?? false);
 
+  /// 当前挂载着的飞牛音乐首页 state（由 [FnMusicHomePage.initState] 登记）。
+  /// 语音「播放音乐」要调到首页那个「漫游」入口：roam-start → 起播 → 进
+  /// 播放页，和用户按按钮走同一段代码，不另写一份。
+  Object? musicHome;
+
   /// 仅测试用：给 `flutter test` 里的 widget 测试塞一个假后端（不落盘，
   /// 不参与排序，不改设置）。[url] 与 [token] 同步写进设置，让
   /// `music` / `musicSignedIn` 都指向这个实例。

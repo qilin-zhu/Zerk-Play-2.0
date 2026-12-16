@@ -29,6 +29,17 @@ abstract final class RemoteNav {
 
   static void home() => homeTicks.value++;
 
+  /// 让应用外壳切到「飞牛音乐模式」（侧栏换成音乐导航、落在飞牛音乐首页）。
+  /// 语音「播放音乐」这类指令需要它：漫游队列在音乐首页上，不能把人丢在
+  /// 影视首页上去听歌。
+  static final ValueNotifier<int> musicTicks = ValueNotifier<int>(0);
+
+  static void openMusic() => musicTicks.value++;
+
+  /// 外壳当前是否在飞牛音乐模式。Shell 切模式时写它；语音「播放音乐」
+  /// 等它变 true 再去起漫游（不用「等几秒应该好了」去猜）。
+  static final ValueNotifier<bool> musicModeNotifier = ValueNotifier<bool>(false);
+
   static int _seq = 0;
 
   /// 合成一次完整的按键（按下 + 抬起），交给引擎给按键数据用的那个入口。
