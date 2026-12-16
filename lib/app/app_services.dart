@@ -488,6 +488,12 @@ final class AppServices extends ChangeNotifier {
     return norm(a) == norm(b);
   }
 
+  /// 改这台设备的名称（hub 控制台「设备」栏显示的就是它）。
+  Future<void> renameHubDevice(String name) async {
+    await HubLink.renameDevice(name);
+    notifyListeners();
+  }
+
   Future<void> unlinkHub() async {
     final wasRelay = _settings.seerrUrl.endsWith('/seerr-proxy');
     await HubLink.unlink();

@@ -928,6 +928,13 @@ class _SettingsPageState extends State<SettingsPage> {
               icon: Icons.sync_rounded,
               onSelect: () => services.refreshHub(),
             ),
+          if (HubLink.linked)
+            SettingActionRow(
+              title: l10n.hubDeviceNameSetting,
+              subtitle: HubLink.displayDeviceName,
+              icon: Icons.devices_rounded,
+              onSelect: () => _editHubDeviceName(services),
+            ),
           SettingToggleRow(
             title: l10n.allowSelfSigned,
             subtitle: l10n.allowSelfSignedHint,
@@ -941,6 +948,31 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   void _toast(String text) => showToast(context, text);
+
+  Future<void> _editHubDeviceName(AppServices services) async {
+    final l10n = context.l10n;
+    final value = await showTextInputDialog(
+      context,
+      title: l10n.hubDeviceNameSetting,
+      initial: HubLink.displayDeviceName,
+      hint: l10n.hubDeviceNameHint,
+    );
+    if (value == null || !mounted) return;
+    final clean = value.trim();
+    if (clean.isEmpty || clean == HubLink.displayDeviceName) return;
+    try {
+      await services.renameHubDevice(clean);
+      if (!mounted) return;
+      _toast(l10n.hubDeviceNameSaved);
+      setState(() {});
+    } on HubLinkException catch (e) {
+      if (!mounted) return;
+      _toast(e.message);
+    } catch (e) {
+      if (!mounted) return;
+      _toast('$e');
+    }
+  }
 
   void _setXtreamAccount(AppServices services, int i, {String? user, String? password}) {
     final list = [...services.settings.xtreamAccounts];

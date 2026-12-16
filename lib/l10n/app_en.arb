@@ -106,6 +106,9 @@
   },
   "hubLinkedSetting": "Sync code",
   "hubLinkedSettingValue": "{code} · {name}",
+  "hubDeviceNameSetting": "Device name",
+  "hubDeviceNameHint": "Name shown for this device in the console",
+  "hubDeviceNameSaved": "Device name saved",
   "@hubLinkedSettingValue": {
     "placeholders": {
       "code": {

@@ -214,7 +214,30 @@ abstract final class HubLink {
 
   static String? droppedMessage;
 
+  /// What the hub calls this physical device — 「设备1」「设备2」…直到业主改名，
+  /// 或业主在控制台/播放器设置里起的名字。Link response's `control.name`.
+  static String? _deviceName;
+
+  /// Whether the owner typed [_deviceName] (so the hub keeps it across links).
+  static bool _deviceRenamed = false;
+
   static HubConfig? get config => _config;
+
+  static String? get deviceName => _deviceName;
+
+  /// Display name for settings: the hub's name once linked, else the custom
+  /// name saved on this machine, else the platform default.
+  static String get displayDeviceName {
+    final n = _deviceName?.trim();
+    if (n != null && n.isNotEmpty) return n;
+    final local = _localCustomName;
+    if (local != null && local.isNotEmpty) return local;
+    return _platformName();
+  }
+
+  static String? _localCustomName;
+
+  static bool get deviceRenamed => _deviceRenamed;
 
   static bool get linked => _config != null;
 
@@ -241,8 +264,22 @@ abstract final class HubLink {
   static Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     _address = prefs.getString(_addressKey);
+    _localCustomName = prefs.getString('hub.deviceName');
+    if ((_localCustomName ?? '').trim().isEmpty) _localCustomName = null;
+    // A cold start starts from scratch: what is on disk is the whole truth.
+    _config = null;
+    _code = null;
+    _hub = null;
+    _linkedAt = null;
+    _controlToken = null;
+    _deviceName = null;
+    _deviceRenamed = false;
     final raw = prefs.getString(_key);
-    if (raw == null) return;
+    if (raw != null) await _loadCached(prefs, raw);
+    _deviceName ??= _localCustomName;
+  }
+
+  static Future<void> _loadCached(SharedPreferences prefs, String raw) async {
     try {
       final j = jsonDecode(raw) as Map<String, Object?>;
       _code = j['code'] as String?;
@@ -252,10 +289,37 @@ abstract final class HubLink {
       if (config is Map<String, Object?>) {
         _config = HubConfig(config);
         _controlToken = _readControlToken(config);
+        _deviceRenamed = config['controlRenamed'] == true;
+        final cachedName = config['controlName'];
+        if (cachedName is String && cachedName.trim().isNotEmpty) {
+          final n = cachedName.trim();
+          // A name the owner gave wins over the hub's last auto number: the
+          // hub may not have processed the rename before the app was closed.
+          if (_deviceRenamed || _localCustomName == null) _deviceName = n;
+        }
       }
     } catch (e) {
       debugPrint('[hub] stored link unreadable: $e');
     }
+  }
+
+  /// The name under which this device shows up in the hub console's
+  /// 「设备」 column. Comes from the link response; older hubs never send it
+  /// so fall back to the platform default name this client reports.
+  static String _platformName() => Host.isAndroid ? 'Android TV' : Host.isLinux ? 'Linux' : 'Windows';
+
+  static String _readControlName(Map json) {
+    final c = json['control'];
+    if (c is Map) {
+      final n = c['name'];
+      if (n is String && n.trim().isNotEmpty) return n.trim();
+    }
+    return _platformName();
+  }
+
+  static bool _readControlRenamed(Map json) {
+    final c = json['control'];
+    return c is Map && c['renamed'] == true;
   }
 
   static bool get due {
@@ -305,6 +369,11 @@ abstract final class HubLink {
       device = const Uuid().v4();
       await prefs.setString('hub.deviceId', device);
     }
+    // A name the owner gave this device in another hub / before a data wipe
+    // travels with the device: a new hub receives it on link, an existing
+    // hub that already has a record ignores it unless it owns it (hub side
+    // keeps `renamed` sticky).
+    final customName = prefs.getString('hub.deviceName')?.trim();
     final target = normalize((hub == null || hub.trim().isEmpty) ? defaultHub : hub);
     if (target.isEmpty) throw const HubLinkException('no-hub', 'Enter the hub address your server owner gave you.');
     final Uri endpoint;
@@ -326,7 +395,7 @@ abstract final class HubLink {
               'code': code,
               'device': {
                 'id': device,
-                'name': Host.isAndroid ? 'Android TV' : Host.isLinux ? 'Linux' : 'Windows',
+                'name': (customName == null || customName.isEmpty) ? _platformName() : customName,
                 'platform': Host.isAndroid ? 'androidtv' : Host.isLinux ? 'linux' : 'windows',
                 'version': Release.name,
               },
@@ -353,6 +422,8 @@ abstract final class HubLink {
     debugPrint('[hub] link v2: ${config.servers.length} server(s), danmaku ${config.danmaku.sources.length}');
     _config = config;
     _controlToken = _readControlToken(json);
+    _deviceName = _readControlName(json);
+    _deviceRenamed = _readControlRenamed(json);
     _code = code;
     _hub = target;
     _address = target;
@@ -364,6 +435,14 @@ abstract final class HubLink {
       'linkedAt': _linkedAt!.toIso8601String(),
       'config': _stripAccounts(json),
     }));
+    // Only mirror a name the owner actually gave: an anonymous auto number
+    // (设备2) must not travel as a custom name to the next hub, or a device
+    // linking somewhere else would claim a number that is not its turn.
+    final name = _deviceName;
+    if (name != null && _deviceRenamed) {
+      _localCustomName = name;
+      await prefs.setString('hub.deviceName', name);
+    }
     changed.value++;
     return config;
   }
@@ -374,6 +453,13 @@ abstract final class HubLink {
   static Map<String, Object?> _stripAccounts(Map<String, Object?> raw) {
     final out = <String, Object?>{};
     raw.forEach((k, v) => out[k] = v);
+    // Keep what the hub called this device; the control token inside the
+    // control block stays out of the cache.
+    final c = raw['control'];
+    if (c is Map) {
+      if (c['name'] is String) out['controlName'] = c['name'];
+      if (c['renamed'] == true) out['controlRenamed'] = true;
+    }
     final list = raw['servers'];
     if (list is List) {
       out['servers'] = [for (final e in list) if (e is Map) _stripAccount(e) else e];
@@ -404,11 +490,69 @@ abstract final class HubLink {
     }
   }
 
+  /// 在播放器里改这台设备的名称。hub 把名字记在设备记录上（改名后客户端
+  /// 再怎么上报默认名也盖不掉它），控制台「设备」栏立刻显示新名字；同时
+  /// 记到本机偏好里，下次 link 任何 hub 都会带上。
+  static Future<String> renameDevice(String name) async {
+    final clean = name.trim();
+    if (clean.isEmpty) {
+      throw const HubLinkException('bad-name', 'Device name cannot be empty.');
+    }
+    if (clean.runes.length > 24) {
+      throw const HubLinkException('bad-name', 'Device name is too long (max 24 characters).');
+    }
+    final prefs = await SharedPreferences.getInstance();
+    final prevLocal = _localCustomName;
+    final prevName = _deviceName;
+    await prefs.setString('hub.deviceName', clean);
+    _localCustomName = clean;
+    _deviceName = clean;
+    _deviceRenamed = true;
+    final token = _controlToken;
+    final base = _config?.base;
+    if (token != null && base != null) {
+      var path = base.path;
+      while (path.endsWith('/')) {
+        path = path.substring(0, path.length - 1);
+      }
+      final uri = base.replace(path: '$path/api/app/device/name', query: null, fragment: null);
+      final res = await http
+          .post(
+            uri,
+            headers: {'content-type': 'application/json', 'X-Hub-Token': token},
+            body: jsonEncode({'name': clean}),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode != 200) {
+        String msg = 'The hub refused the new name (${res.statusCode}).';
+        try {
+          final m = jsonDecode(utf8.decode(res.bodyBytes));
+          if (m is Map && m['message'] is String) msg = m['message'] as String;
+        } catch (_) {}
+        // The hub did not take the name: keep the local copy in step with
+        // what it actually holds.
+        if (prevLocal == null) {
+          await prefs.remove('hub.deviceName');
+        } else {
+          await prefs.setString('hub.deviceName', prevLocal);
+        }
+        _localCustomName = prevLocal;
+        _deviceName = prevName;
+        throw HubLinkException('rename-failed', msg);
+      }
+    }
+    _localCustomName = clean;
+    changed.value++;
+    return clean;
+  }
+
   static Future<void> unlink() async {
     _config = null;
     _code = null;
     _hub = null;
     _linkedAt = null;
+    _deviceName = _localCustomName;
+    _deviceRenamed = false;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_key);
     changed.value++;
