@@ -3,13 +3,18 @@
 // 三张入口卡的动态背景），参数与原页面一致：speed / scale / distortion /
 // swirl / 4 个颜色，fit=contain，rotation=0，grain 两路都为 0。
 //
-// 坐标约定（与网页顶点着色器同构）：顶点位置把画面铺满，算出的 ux/uy 再交给
-// 片元里的 uv = ux/uy + 0.5。这样不需要原版那套 worldWidth/worldHeight。
+// 坐标与网页 1:1：网页在片元里拿到的是顶点着色器算好的 v_objectUV，
+//   uv = (fragCoord / uSize - 0.5) / uScale        // 只做缩放（fit=contain、world=0 时）
+//   frag 里 uv += 0.5 再用。第一版把 (uv - 0.5)/uScale 又 /uScale 了一次，
+//   还丢了 0.5 居中，色团跑到了画布外，整张卡只剩一片纯色 → 看起来就是「没动」。
+//
+// 网页动画：30fps，currentFrame += dt * speed，u_time = frame 秒数，
+//   t = 0.5 * (u_time + 41.5)。tt 从 41.5 起步（帧数，秒），与网页首帧同相。
 
 #include <flutter/runtime_effect.glsl>
 
 uniform vec2 uSize;
-uniform float uTime;
+uniform float tt;
 uniform float uScale;
 uniform float uDistortion;
 uniform float uSwirl;
@@ -26,25 +31,6 @@ vec2 rot2(vec2 p, float th) {
   return vec2(c * p.x - s * p.y, s * p.x + c * p.y);
 }
 
-float hash21(vec2 p) {
-  p = fract(p * vec2(0.3183099, 0.3678794)) + 0.1;
-  p += dot(p, p + 19.19);
-  return fract(p.x * p.y);
-}
-
-float valueNoise(vec2 st) {
-  vec2 i = floor(st);
-  vec2 f = fract(st);
-  float a = hash21(i);
-  float b = hash21(i + vec2(1.0, 0.0));
-  float c = hash21(i + vec2(0.0, 1.0));
-  float d = hash21(i + vec2(1.0, 1.0));
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  float x1 = mix(a, b, u.x);
-  float x2 = mix(c, d, u.x);
-  return mix(x1, x2, u.y);
-}
-
 vec2 blobPos(int i, float t) {
   float fi = float(i);
   float a = fi * 0.37;
@@ -56,19 +42,10 @@ vec2 blobPos(int i, float t) {
 }
 
 void main() {
-  vec2 fc = FlutterFragCoord().xy;
-  vec2 uv = (fc / uSize) - 0.5;
-  uv += 0.5;
+  // 与网页一致：先居中再除以 scale（不是先除 scale 再加 0.5）。
+  vec2 uv = (FlutterFragCoord().xy / uSize - 0.5) / uScale + 0.5;
 
-  // fit=contain、world 为 0 时 objectBoxSize 就是整块画布：仅剩缩放与旋转。
-  // 这里世界坐标与画布同形，scale 之外再没有其它变换。
-  vec2 p = uv - 0.5;
-  p /= uScale;
-  p = rot2(p, 0.0);
-  uv = p + 0.5;
-
-  const float firstFrameOffset = 41.5;
-  float t = 0.5 * (uTime + firstFrameOffset);
+  float t = 0.5 * (tt + 41.5);
 
   float radius = smoothstep(0.0, 1.0, length(uv - 0.5));
   float center = 1.0 - radius;

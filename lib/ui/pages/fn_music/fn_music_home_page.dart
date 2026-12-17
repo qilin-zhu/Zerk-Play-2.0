@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:ui' show ImageFilter, TileMode;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
+import 'package:flutter/services.dart' show LogicalKeyboardKey, KeyDownEvent;
 
 import '../../../app/app_services.dart';
 import '../../../core/log/app_log.dart';
@@ -9,6 +11,7 @@ import '../../../l10n/l10n.dart';
 import '../../../playback/music/music_player.dart';
 import '../../../services/fnmusic/fn_music_api.dart';
 import '../../core/navigation.dart';
+import '../../focus/focus_zone.dart';
 import '../../focus/tv_focusable.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/common.dart';
@@ -25,8 +28,10 @@ import 'music_entry_card.dart';
 /// 飞牛音乐首页：纵向一列 MediaRow（专辑/歌单/歌手/喜欢的歌曲/最近播放）。
 ///
 /// 与影视首页的「一屏一行 + 海报舞台」不同：音乐没有 16:9 海报可铺，封面
-/// 是方图，直接用资料库式的自由纵列就够了。行内横向是 MediaRow 的焦点区，
-/// 行间交给几何遍历——这里没有浮在左上的装饰层，方向键不会跑偏。
+/// 是方图，直接用资料库式的自由纵列就够了。行内横向是 MediaRow 的焦点区；
+/// 行与行之间（以及末行 ↔ 悬浮条播放钮、首行 ↔ 顶部漫游卡）按行索引算，
+/// 见 [FnMusicHomePage._pageKeys]——侧栏浮在左上、悬浮条在 Stack 另一层，
+/// 几何遍历会把 Up 抢去侧栏或够不到悬浮条。
 class FnMusicHomePage extends StatefulWidget {
   const FnMusicHomePage({super.key});
 
@@ -60,6 +65,21 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   /// 行数据的改动都会触发它，播放页从队列返回后靠它刷新「正在播放」角标。
   final _nowPlaying = ValueNotifier<int>(0);
 
+  /// 纵向滚动控制器：键盘焦点从最后一行交给底部悬浮条时，把焦点滚回可视区。
+  final _scroll = ScrollController();
+
+  /// 悬浮条第一颗（播放/暂停）与「漫游」入口卡：键盘上下贯通用。
+  final _barPlayNode = FocusNode(debugLabel: 'fnmusic-bar-play');
+  final _roamNode = FocusNode(debugLabel: 'fnmusic-roam-card');
+
+  /// 行区（最近播放/歌单/喜欢/最近添加）的焦点区：上下跨行和「末行↓→悬浮条、
+  /// 首行↑→漫游」都在这一个 zone 里按行索引算，不交给几何搜索（侧栏浮在
+  /// 左上角，几何搜索会把 Up 抢去侧栏；悬浮条在视口底边之外也不会被选中）。
+  final _rowsKey = GlobalKey(debugLabel: 'fnmusic-rows');
+
+  /// 第 i 个数据行的 MediaRow.zoneKey（build 里对齐到当前行数）。
+  final List<GlobalKey> _rowKeys = [];
+
   @override
   void initState() {
     super.initState();
@@ -82,6 +102,9 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     if (identical(_services?.musicHome, this)) _services?.musicHome = null;
     _services = null;
     _nowPlaying.dispose();
+    _scroll.dispose();
+    _barPlayNode.dispose();
+    _roamNode.dispose();
     super.dispose();
   }
 
@@ -165,8 +188,7 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     if (api == null || songs.isEmpty) return;
     await MusicPlayer.instance.playQueue(songs, index: index, api: api);
     if (!mounted) return;
-    await Navigator.of(context, rootNavigator: true)
-        .push(tvRoute(const FnMusicPlayerPage(), name: 'fnmusic:player'));
+    await Navigator.of(context, rootNavigator: true).push(tvRoute(const FnMusicPlayerPage(), name: 'fnmusic:player'));
   }
 
   void _openAlbum(FnMusicAlbum a) =>
@@ -175,8 +197,8 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   void _openPlaylist(FnMusicPlaylist p) =>
       Navigator.of(context).push(tvRoute(FnMusicDetailPage.playlist(p), name: 'fnmusic:playlist:${p.id}'));
 
-  void _openPlayer() => Navigator.of(context, rootNavigator: true)
-      .push(tvRoute(const FnMusicPlayerPage(), name: 'fnmusic:player'));
+  void _openPlayer() =>
+      Navigator.of(context, rootNavigator: true).push(tvRoute(const FnMusicPlayerPage(), name: 'fnmusic:player'));
 
   void _openLibrary(FnMusicLibraryKind kind) =>
       Navigator.of(context).push(tvRoute(FnMusicLibraryPage(kind: kind), name: 'fnmusic:library:${kind.name}'));
@@ -195,8 +217,9 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     }
     final ok = await MusicPlayer.instance.startRoam(roam, api: api);
     if (!ok || !mounted) return false;
-    unawaited(Navigator.of(context, rootNavigator: true)
-        .push(tvRoute(const FnMusicPlayerPage(), name: 'fnmusic:player')));
+    unawaited(
+      Navigator.of(context, rootNavigator: true).push(tvRoute(const FnMusicPlayerPage(), name: 'fnmusic:player')),
+    );
     return true;
   }
 
@@ -227,6 +250,133 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     await _playAll(songs.take(100).toList());
   }
 
+  /// 键盘焦点从行区跳到悬浮条 / 漫游卡后，把目标滚回可视区（悬浮条贴底、
+  /// 漫游卡贴顶）：跳过去以后目标不会被悬浮条压住。
+  void _revealNode(FocusNode node, {bool preferBottom = false, double topPad = 20}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !node.hasFocus) return;
+      final target = node.context?.findRenderObject();
+      if (target == null || !target.attached) return;
+      final viewport = RenderAbstractViewport.maybeOf(target);
+      if (viewport == null) return;
+      final position = _scroll.position;
+      final reveal = viewport.getOffsetToReveal(target, preferBottom ? 1.0 : 0.0).offset;
+      final to = (preferBottom ? reveal - position.viewportDimension + 132 : reveal - topPad).clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      );
+      if ((to - position.pixels).abs() > 0.5) {
+        position.animateTo(to, duration: const Duration(milliseconds: 240), curve: Curves.easeOutCubic);
+      }
+    });
+  }
+
+  /// 最后一行按 ↓：焦点交给悬浮条的播放/暂停圆钮（没歌置灰时它就不可聚焦）。
+  void _focusBarPlay() {
+    if (!_barPlayNode.canRequestFocus) return;
+    _barPlayNode.requestFocus();
+    _revealNode(_barPlayNode, preferBottom: true);
+  }
+
+  /// 第一行按 ↑：焦点交给顶部「漫游」入口卡。
+  ///
+  /// 入口卡在列表**外面**（[Column] 顶部固定，不随数据行滚动），所以从
+  /// 滚下去的末行回漫游时得先把列表滚回顶端，否则入口卡到不了视口里。
+  void _focusRoam() {
+    if (!_roamNode.canRequestFocus) return;
+    _roamNode.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final position = _scroll.position;
+      if (position.pixels > 0.5) {
+        position.animateTo(0, duration: const Duration(milliseconds: 240), curve: Curves.easeOutCubic);
+      }
+    });
+  }
+
+  /// 把键盘交给第 [i] 个数据行（0 = 最近播放……），保持该行上次记得的卡片。
+  void _focusRow(int i) {
+    if (i < 0 || i >= _rowKeys.length) return;
+    final zone = FocusZone.nodeOf(_rowKeys[i]);
+    if (zone == null) return;
+    ZoneNavigator.enter(zone);
+    // 行在纵向滚动区里：焦点落在行内后把整行滚回可视区（贴顶 24）。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final target = zone.context?.findRenderObject();
+      if (target == null || !target.attached) return;
+      final viewport = RenderAbstractViewport.maybeOf(target);
+      if (viewport == null) return;
+      final position = _scroll.position;
+      // 入口行在滚动区外面：目标行看起来的位置 = 滚动内容坐标 + _entryRowH。
+      final reveal = viewport.getOffsetToReveal(target, 0.0).offset + _entryRowH - 12;
+      final to = reveal.clamp(position.minScrollExtent, position.maxScrollExtent);
+      if ((to - position.pixels).abs() > 0.5) {
+        position.animateTo(to, duration: const Duration(milliseconds: 240), curve: Curves.easeOutCubic);
+      }
+    });
+  }
+
+  /// 键盘上下跨行按行索引算，不交给几何搜索：
+  /// - 行在纵向滚动区里，焦点离开视口后 reveal 有延迟，几何 rect 可能是旧的；
+  /// - 侧栏浮在左上，`Up` 几何搜索容易选到侧栏图标；
+  /// - 悬浮条贴底但它在 Stack 的另一层，不在行 zone 的相邻区里。
+  /// 规则：数据行里 ↑ 到上一行（没有就回漫游卡）、↓ 到下一行（末行就交给
+  /// 悬浮条播放/暂停圆钮）；悬浮条播放圆钮上 ↑ 也回漫游卡。
+  KeyEventResult _pageKeys(KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final up = key == LogicalKeyboardKey.arrowUp;
+    final down = key == LogicalKeyboardKey.arrowDown;
+    if (!up && !down) return KeyEventResult.ignored;
+    if (_roamNode.hasFocus || _barPlayNode.hasFocus) return KeyEventResult.ignored;
+
+    // 焦点必须在行区内才接管（别处的 Focus 气泡也会走到这里）。
+    final primary = FocusManager.instance.primaryFocus;
+    final rowsZone = FocusZone.nodeOf(_rowsKey);
+    if (primary == null || rowsZone == null) return KeyEventResult.ignored;
+    var inRows = false;
+    for (FocusNode? n = primary; n != null; n = n.parent) {
+      if (n == rowsZone) {
+        inRows = true;
+        break;
+      }
+    }
+    if (!inRows) return KeyEventResult.ignored;
+
+    // 当前在第几行：往上找最近的 row zone。
+    int current = -1;
+    for (var i = 0; i < _rowKeys.length; i++) {
+      final z = FocusZone.nodeOf(_rowKeys[i]);
+      if (z == null) continue;
+      for (FocusNode? n = primary; n != null; n = n.parent) {
+        if (n == z) {
+          current = i;
+          break;
+        }
+      }
+      if (current >= 0) break;
+    }
+    if (current < 0) return KeyEventResult.ignored;
+
+    final next = current + (up ? -1 : 1);
+    if (next >= 0 && next < _rowKeys.length) {
+      _focusRow(next);
+      return KeyEventResult.handled;
+    }
+    if (down) {
+      // 最后一行 ↓ → 悬浮条播放/暂停圆钮（它可聚焦时）。
+      if (_barPlayNode.canRequestFocus) {
+        _focusBarPlay();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.handled;
+    }
+    // 第一行 ↑ → 漫游入口卡。
+    _focusRoam();
+    return KeyEventResult.handled;
+  }
+
   // ---- build ---------------------------------------------------------------
 
   @override
@@ -237,13 +387,17 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
       return ColoredBox(
         color: Zc.background,
         child: Center(
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(l10n.musicConnectTitle, style: Zt.title),
-            const SizedBox(height: 12),
-            Text(l10n.musicConnectHint, style: Zt.body.copyWith(color: Zc.textMuted)),
-            const SizedBox(height: 28),
-            TvButton(label: l10n.signIn, icon: Icons.music_note_rounded, onSelect: _openSignIn, autofocus: true),
-          ]),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(l10n.musicConnectTitle, style: Zt.title),
+              const SizedBox(height: 12),
+              Text(l10n.musicConnectHint, style: Zt.body.copyWith(color: Zc.textMuted)),
+              const SizedBox(height: 28),
+              TvButton(label: l10n.signIn, icon: Icons.music_note_rounded, onSelect: _openSignIn, autofocus: true),
+            ],
+          ),
         ),
       );
     }
@@ -251,87 +405,155 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     // 行顺序按用户验收要求固定：继续播放（最近播放） → 歌单（网页版首页
     // 的在线歌单） → 喜欢的歌曲 → 最近添加（专辑）。各行互不依赖，只有
     // 数据到了才出现；还在拉的行不占位，所以某行灰掉时其余行顺次上移。
-    final rows = <Widget>[];
     // 顶部四入口（网页版首页同款）：漫游 / 收藏 / 最近播放 / 最近添加。
     // 漫游卡的封面拼贴取「最近添加」那批专辑的封面（首页本来就拉了）。
+    // 入口行固定在列表**外面**：下面的数据行滚动时入口卡（尤其漫游卡）不动，
+    // 键盘从末行 ↑ 回漫游卡永远落在同一点，不会被滚出的列表带走。
     final mosaic = <String>[
       for (final a in _albums ?? const <FnMusicAlbum>[])
         if (a.coverId.isNotEmpty) _api.coverUrl(a.coverId, size: 300),
     ];
-    rows.add(_entryRow(mosaic));
+    final rows = <Widget>[];
+    // 行区（一个 FocusZone 包住全部数据行）：行按索引排，上下跨行由页面级
+    // Focus.onKeyEvent（[_pageKeys]）算，理由见那里。_rowKeys[i] 是第 i 个
+    // 数据行的 MediaRow.zoneKey（行数变化时重新对齐），骨架行不算行。
+    // 数据行先算行数、对齐 key，再建 MediaRow（zoneKey 必须建之前就拿到）。
     final recent = _recent;
-    if (recent != null && recent.isNotEmpty) rows.add(_trackRow(l10n.musicRecentPlayed, recent));
-    final playlists = _playlists
-        ?.where((p) => p.isDaily)
-        .toList();
-    if (playlists != null && playlists.isNotEmpty) rows.add(_playlistRow(playlists));
     final favorites = _favorites;
-    if (favorites != null && favorites.isNotEmpty) {
-      rows.add(_trackRow(l10n.musicFavorites, favorites));
-    }
     final albums = _albums;
+    final dailyPlaylists = _playlists?.where((p) => p.isDaily).toList();
+    final hasRecent = recent != null && recent.isNotEmpty;
+    final hasPlaylists = dailyPlaylists != null && dailyPlaylists.isNotEmpty;
+    final hasFavorites = favorites != null && favorites.isNotEmpty;
+    final hasAlbums = albums != null && albums.isNotEmpty;
+    final rowCount = (hasRecent ? 1 : 0) + (hasPlaylists ? 1 : 0) + (hasFavorites ? 1 : 0) + (hasAlbums ? 1 : 0);
+    while (_rowKeys.length < rowCount) {
+      _rowKeys.add(GlobalKey(debugLabel: 'fnmusic-row-${_rowKeys.length}'));
+    }
+    if (_rowKeys.length > rowCount) _rowKeys.removeRange(rowCount, _rowKeys.length);
+    final dataRows = <Widget>[];
+    var ri = 0;
+    if (recent != null && recent.isNotEmpty) {
+      dataRows.add(_trackRow(l10n.musicRecentPlayed, recent, zoneKey: _rowKeys[ri++]));
+    }
+    if (dailyPlaylists != null && dailyPlaylists.isNotEmpty) {
+      dataRows.add(_playlistRow(dailyPlaylists, zoneKey: _rowKeys[ri++]));
+    }
+    if (favorites != null && favorites.isNotEmpty) {
+      dataRows.add(_trackRow(l10n.musicFavorites, favorites, zoneKey: _rowKeys[ri++]));
+    }
     if (albums != null && albums.isNotEmpty) {
-      rows.add(_albumRow(l10n.musicRecentAlbums, albums));
+      dataRows.add(_albumRow(l10n.musicRecentAlbums, albums, zoneKey: _rowKeys[ri++]));
+    }
+
+    if (rowCount > 0) {
+      // zone 自身不接键：键由包在整页外面的 Focus.onKeyEvent 统一拦（见 build
+      // 的 Focus(onKeyEvent: _pageKeys)），因为 MediaRow 内部还有自己的
+      // FocusZone，keys 要冒到这里的父级才收得到。
+      rows.add(
+        FocusZone(
+          key: _rowsKey,
+          debugLabel: 'fnmusic-rows',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: dataRows,
+          ),
+        ),
+      );
     } else if (_busy) {
       rows.add(const SkeletonRow(cardWidth: _cardW, cardHeight: _cardW + 64));
     }
 
-    return ColoredBox(
-      color: Zc.background,
-      child: Stack(children: [
-        Positioned.fill(
-          child: rows.isEmpty
-              ? Center(
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    if (_busy)
-                      const CircularProgressIndicator(strokeWidth: 3)
-                    else
-                      Text(l10n.musicEmpty, style: Zt.body),
-                    const SizedBox(height: 20),
-                    TvButton(label: l10n.tryAgain, icon: Icons.refresh_rounded, onSelect: _reload),
-                  ]),
-                )
-              : SingleChildScrollView(
-                  // 底部留出悬浮播放条的高度 + 呼吸空间，末行不会被压住。
-                  padding: const EdgeInsets.only(bottom: 48 + _barReserve),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: rows),
-                ),
-        ),
-        // 悬浮播放条：贴底居中、盖在内容之上，滚到哪都在。
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 18,
-          child: Center(
-            child: ValueListenableBuilder<int>(
-              valueListenable: _nowPlaying,
-              builder: (context, _, _) {
-                final player = MusicPlayer.instance;
-                final song = player.current;
-                return ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: _barMaxW),
-                  child: _NowPlayingBar(
-                    song: song,
-                    api: _api,
-                    player: player,
-                    lrcLines: _lrc,
-                    lrcFor: _lrcFor,
-                    requestLrc: _syncLrc,
-                    onToggle: song == null ? null : () => unawaited(MusicPlayer.instance.toggle()),
-                    onPrev: song != null && player.hasPrev ? () => unawaited(MusicPlayer.instance.previous()) : null,
-                    onNext: song != null && player.hasNext ? () => unawaited(MusicPlayer.instance.next()) : null,
-                    onSeekEnd: (d) => MusicPlayer.instance.seekTo(d),
-                    onFavorite: song == null ? null : () => unawaited(_toggleFavOf(song)),
-                    onCycleRepeat: () => MusicPlayer.instance.cycleRepeat(),
-                    onQueue: () => _openQueue(player),
-                    onSelect: song == null ? null : _openPlayer,
-                  ),
-                );
-              },
+    final emptyOrRows = rows.isEmpty
+        ? Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_busy) const CircularProgressIndicator(strokeWidth: 3) else Text(l10n.musicEmpty, style: Zt.body),
+                const SizedBox(height: 20),
+                TvButton(label: l10n.tryAgain, icon: Icons.refresh_rounded, onSelect: _reload),
+              ],
             ),
-          ),
+          )
+        : SingleChildScrollView(
+            controller: _scroll,
+            // 列表底部留出悬浮播放条的高度 + 呼吸空间（滚到最底时末行
+            // 不会被压住）。
+            padding: const EdgeInsets.only(bottom: 48 + _barReserve),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: rows),
+          );
+
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (_, event) => _pageKeys(event),
+      child: ColoredBox(
+        color: Zc.background,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ValueListenableBuilder<int>(
+                    valueListenable: _nowPlaying,
+                    builder: (context, _, _) => _entryRow(mosaic),
+                  ),
+                  Expanded(child: emptyOrRows),
+                ],
+              ),
+            ),
+            // 悬浮播放条：贴底居中、盖在内容之上，滚到哪都在。
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 18,
+              child: Center(
+                child: ValueListenableBuilder<int>(
+                  valueListenable: _nowPlaying,
+                  builder: (context, _, _) {
+                    final player = MusicPlayer.instance;
+                    final song = player.current;
+                    return ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: _barMaxW),
+                      child: _NowPlayingBar(
+                        song: song,
+                        api: _api,
+                        player: player,
+                        lrcLines: _lrc,
+                        lrcFor: _lrcFor,
+                        requestLrc: _syncLrc,
+                        onToggle: song == null ? null : () => unawaited(MusicPlayer.instance.toggle()),
+                        onPrev: song != null && player.hasPrev
+                            ? () => unawaited(MusicPlayer.instance.previous())
+                            : null,
+                        onNext: song != null && player.hasNext ? () => unawaited(MusicPlayer.instance.next()) : null,
+                        onSeekEnd: (d) => MusicPlayer.instance.seekTo(d),
+                        onFavorite: song == null ? null : () => unawaited(_toggleFavOf(song)),
+                        onCycleRepeat: () => MusicPlayer.instance.cycleRepeat(),
+                        onQueue: () => _openQueue(player),
+                        onSelect: song == null ? null : _openPlayer,
+                        playFocusNode: _barPlayNode,
+                        onPlayKey: (event) {
+                          if (event is! KeyDownEvent) return KeyEventResult.ignored;
+                          if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+                            // 悬浮条是整页在视口里最下面的一层；它上面唯一接得住
+                            // 的是「漫游」卡——再往上就是页顶。
+                            _focusRoam();
+                            return KeyEventResult.handled;
+                          }
+                          return KeyEventResult.ignored;
+                        },
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ],
         ),
-      ]),
+      ),
     );
   }
 
@@ -364,15 +586,23 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     );
   }
 
-  static const _cardW = 190.0;
+  static const _cardW = 140.0;
 
   /// 入口行：四等分列，gap 16（对齐网页 grid-cols-4 gap-4 pt-3）。
+  ///
+  /// 位置：右上角悬停时钟胶囊占 top 12~52、右缘 164 宽。入口卡往下让到
+  /// [_entryTop]（时钟下面），所以右端只留普通右边距。
   Widget _entryRow(List<String> mosaic) {
     final l10n = context.l10n;
+    // 播放/暂停切换（_bump 推 _nowPlaying，整页 setState 不跟着走）也要让
+    // 入口行重算：漫游封面墙只有 playing 时才滚。
+    final playing = _nowPlaying.value >= 0 && MusicPlayer.instance.current != null && !MusicPlayer.instance.paused;
+    // 右上角时钟胶囊在 top 12~52、右缘 164 宽；入口卡从 [_entryTop] 开始
+    // 就在它下面，所以右端不用为它单独留 180 的空白，只留普通右边距。
     return Padding(
-      padding: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.only(top: _entryTop, right: 32),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: contentLeft),
+        padding: const EdgeInsets.only(left: contentLeft),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -384,6 +614,15 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
                   variant: null,
                   mosaicUrls: mosaic,
                   mosaicHeaders: _api.coverHeaders(),
+                  playing: playing,
+                  focusNode: _roamNode,
+                  onKey: (event) {
+                    if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.arrowDown) {
+                      _focusRow(0);
+                      return KeyEventResult.handled;
+                    }
+                    return KeyEventResult.ignored;
+                  },
                   onSelect: () => unawaited(_playRoam()),
                 ),
               ),
@@ -430,67 +669,90 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     );
   }
 
-  /// 卡片按列宽等比（224:240），上限 240（对齐网页的 padding-top:min(89.55%, 240px)）。
+  /// 入口行顶边与高度上限：整页从上往下要在 1080 内完整露出「最近添加」那
+  /// 一行（末行底边要 < 悬浮条顶 974），所以入口行不再按列宽铺满 240 高，
+  /// 压到 128（网页 240 是浏览器滚动页的尺寸，TV 首页一屏放不下）。顶边
+  /// 52 = 右上角时钟胶囊（top 12 高 40 → 底 52、右缘 164 宽）正下方，
+  /// 整排入口卡都在时间下面、不压住时间。
+  static const _entryTop = 52.0;
+
+  static const _entryMaxH = 128.0;
+
+  /// 入口行（四张入口卡）总高：_entryTop + _entryMaxH = 180。
+  static const _entryRowH = _entryTop + _entryMaxH;
+
+  /// 卡片按列宽等比（224:240），上限 [_entryMaxH]。
+  ///
+  /// 外层再套一层固定高 [_entryMaxH] 的 SizedBox：列宽够宽时每张卡都顶到
+  /// 上限（整排对齐），入口行总高恒为 [_entryRowH]，列表起点不随窗口宽度
+  /// 漂；卡本身仍按 [CrossAxisAlignment.start] 贴顶（窄窗时低于上限就留白
+  /// 在下面，不把卡拉变形）。
   Widget _entrySlot(Widget card) => LayoutBuilder(
-        builder: (context, constraints) {
-          final w = constraints.maxWidth;
-          final h = (w * 240 / 224).clamp(120.0, 240.0);
-          return SizedBox(
-            width: w,
-            height: h,
-            child: card,
-          );
-        },
-      );
-
-  Widget _albumRow(String title, List<FnMusicAlbum> items) => MediaRow(
-        title: title,
-        height: _cardW + 76,
-        itemCount: items.length,
-        itemBuilder: (context, i) => Padding(
-          padding: const EdgeInsets.only(top: 14),
-          child: _SquareCard(
-            title: items[i].name,
-            subtitle: items[i].artist,
-            coverUrl: _api.coverUrl(items[i].coverId, size: 600),
-            headers: _api.coverHeaders(),
-            autofocus: false,
-            onSelect: () => _openAlbum(items[i]),
-          ),
+    builder: (context, constraints) {
+      final w = constraints.maxWidth;
+      final h = (w * 240 / 224).clamp(120.0, _entryMaxH);
+      return SizedBox(
+        width: w,
+        height: _entryMaxH,
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(width: w, height: h, child: card),
         ),
       );
+    },
+  );
 
-  Widget _playlistRow(List<FnMusicPlaylist> items) => MediaRow(
-        title: context.l10n.musicPlaylists,
-        height: _cardW + 76,
-        itemCount: items.length,
-        itemBuilder: (context, i) => Padding(
-          padding: const EdgeInsets.only(top: 14),
-          child: _SquareCard(
-            title: items[i].name,
-            subtitle: context.l10n.musicTrackCount(items[i].trackCount),
-            coverUrl: _api.coverUrl(items[i].coverId, size: 600),
-            headers: _api.coverHeaders(),
-            icon: Icons.queue_music_rounded,
-            onSelect: () => _openPlaylist(items[i]),
-          ),
-        ),
-      );
+  Widget _albumRow(String title, List<FnMusicAlbum> items, {GlobalKey? zoneKey}) => MediaRow(
+    title: title,
+    zoneKey: zoneKey,
+    height: _cardW + 58,
+    itemCount: items.length,
+    itemBuilder: (context, i) => Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: _SquareCard(
+        title: items[i].name,
+        subtitle: items[i].artist,
+        coverUrl: _api.coverUrl(items[i].coverId, size: 600),
+        headers: _api.coverHeaders(),
+        autofocus: false,
+        onSelect: () => _openAlbum(items[i]),
+      ),
+    ),
+  );
 
-  Widget _trackRow(String title, List<FnMusicSong> items) => MediaRow(
-        title: title,
-        height: 132,
-        itemCount: items.length,
-        itemBuilder: (context, i) => Padding(
-          padding: const EdgeInsets.only(top: 14),
-          child: _TrackChip(
-            song: items[i],
-            coverUrl: _api.coverUrl(items[i].coverId, size: 600),
-            headers: _api.coverHeaders(),
-            onSelect: () => _playAll(items, index: i),
-          ),
-        ),
-      );
+  Widget _playlistRow(List<FnMusicPlaylist> items, {GlobalKey? zoneKey}) => MediaRow(
+    title: context.l10n.musicPlaylists,
+    zoneKey: zoneKey,
+    height: _cardW + 58,
+    itemCount: items.length,
+    itemBuilder: (context, i) => Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: _SquareCard(
+        title: items[i].name,
+        subtitle: context.l10n.musicTrackCount(items[i].trackCount),
+        coverUrl: _api.coverUrl(items[i].coverId, size: 600),
+        headers: _api.coverHeaders(),
+        icon: Icons.queue_music_rounded,
+        onSelect: () => _openPlaylist(items[i]),
+      ),
+    ),
+  );
+
+  Widget _trackRow(String title, List<FnMusicSong> items, {GlobalKey? zoneKey}) => MediaRow(
+    title: title,
+    zoneKey: zoneKey,
+    height: 96,
+    itemCount: items.length,
+    itemBuilder: (context, i) => Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: _TrackChip(
+        song: items[i],
+        coverUrl: _api.coverUrl(items[i].coverId, size: 600),
+        headers: _api.coverHeaders(),
+        onSelect: () => _playAll(items, index: i),
+      ),
+    ),
+  );
 }
 
 /// 方形封面卡（专辑/歌单）。coverId 为空时画一个图标占位。
@@ -525,31 +787,39 @@ class _SquareCard extends StatelessWidget {
         curve: Zm.curve,
         child: SizedBox(
           width: w,
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(14),
-              child: SizedBox(
-                width: w,
-                height: w,
-                child: coverUrl.isEmpty
-                    ? ColoredBox(
-                        color: Zc.surfaceHigh,
-                        child: Icon(icon ?? Icons.album_rounded, size: 64, color: Zc.textMuted),
-                      )
-                    : NetImage(url: Uri.parse(coverUrl), width: w, height: w, headers: headers),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: SizedBox(
+                  width: w,
+                  height: w,
+                  child: coverUrl.isEmpty
+                      ? ColoredBox(
+                          color: Zc.surfaceHigh,
+                          child: Icon(icon ?? Icons.album_rounded, size: 52, color: Zc.textMuted),
+                        )
+                      : NetImage(url: Uri.parse(coverUrl), width: w, height: w, headers: headers),
+                ),
               ),
-            ),
-            const SizedBox(height: 10),
-            Text(title,
+              const SizedBox(height: 7),
+              Text(
+                title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: Zt.label.copyWith(fontSize: 21, color: focused ? Colors.white : Zc.text)),
-            if (subtitle.isNotEmpty)
-              Text(subtitle,
+                style: Zt.label.copyWith(fontSize: 17, color: focused ? Colors.white : Zc.text),
+              ),
+              if (subtitle.isNotEmpty)
+                Text(
+                  subtitle,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Zt.caption.copyWith(fontSize: 18, color: Zc.textMuted)),
-          ]),
+                  style: Zt.caption.copyWith(fontSize: 14, color: Zc.textMuted),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -558,12 +828,7 @@ class _SquareCard extends StatelessWidget {
 
 /// 横向歌曲条：小封面 + 歌名/歌手。确认键从这一首起播整个队列。
 class _TrackChip extends StatelessWidget {
-  const _TrackChip({
-    required this.song,
-    required this.coverUrl,
-    required this.headers,
-    required this.onSelect,
-  });
+  const _TrackChip({required this.song, required this.coverUrl, required this.headers, required this.onSelect});
 
   final FnMusicSong song;
   final String coverUrl;
@@ -572,44 +837,58 @@ class _TrackChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const w = 340.0;
+    const w = 284.0;
     return TvFocusable(
       onSelect: onSelect,
       builder: (context, focused) => AnimatedContainer(
         duration: Zm.fast,
         curve: Zm.curve,
         width: w,
-        height: 112,
-        padding: const EdgeInsets.all(10),
+        height: 82,
+        padding: const EdgeInsets.all(7),
         decoration: BoxDecoration(
           color: focused ? Colors.white.withValues(alpha: 0.14) : Colors.white.withValues(alpha: 0.05),
           borderRadius: BorderRadius.circular(16),
         ),
-        child: Row(children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: SizedBox(
-              width: 92,
-              height: 92,
-              child: coverUrl.isEmpty
-                  ? ColoredBox(
-                      color: Zc.surfaceHigh,
-                      child: Icon(Icons.music_note_rounded, size: 40, color: Zc.textMuted),
-                    )
-                  : NetImage(url: Uri.parse(coverUrl), width: 92, height: 92, headers: headers),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: SizedBox(
+                width: 66,
+                height: 66,
+                child: coverUrl.isEmpty
+                    ? ColoredBox(
+                        color: Zc.surfaceHigh,
+                        child: Icon(Icons.music_note_rounded, size: 28, color: Zc.textMuted),
+                      )
+                    : NetImage(url: Uri.parse(coverUrl), width: 66, height: 66, headers: headers),
+              ),
             ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [
-              Text(song.title,
-                  maxLines: 1, overflow: TextOverflow.ellipsis, style: Zt.label.copyWith(fontSize: 21)),
-              const SizedBox(height: 4),
-              Text('${song.artist} · ${song.album}',
-                  maxLines: 1, overflow: TextOverflow.ellipsis, style: Zt.caption.copyWith(fontSize: 18, color: Zc.textMuted)),
-            ]),
-          ),
-        ]),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    song.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Zt.label.copyWith(fontSize: 17),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    '${song.artist} · ${song.album}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Zt.caption.copyWith(fontSize: 14, color: Zc.textMuted),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -637,6 +916,8 @@ class _NowPlayingBar extends StatefulWidget {
     required this.onCycleRepeat,
     required this.onQueue,
     required this.onSelect,
+    this.playFocusNode,
+    this.onPlayKey,
   });
 
   /// 当前曲；队列为空时为 null（控制栏仍在，只是不可操作）。
@@ -663,6 +944,10 @@ class _NowPlayingBar extends StatefulWidget {
   final VoidCallback onCycleRepeat;
   final VoidCallback onQueue;
   final VoidCallback? onSelect;
+
+  /// 播放/暂停圆钮的焦点节点与按键钩子（首页拿它们做上下贯通）。
+  final FocusNode? playFocusNode;
+  final KeyEventResult Function(KeyEvent event)? onPlayKey;
 
   @override
   State<_NowPlayingBar> createState() => _NowPlayingBarState();
@@ -695,8 +980,18 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
   /// 拖动进度时不让 position 回写，松手才真 seek。
   Duration? _scrubbing;
 
-  Widget _glassCircle({required IconData icon, required VoidCallback? onSelect, bool primary = false, Color? color, bool enabled = true}) {
+  Widget _glassCircle({
+    required IconData icon,
+    required VoidCallback? onSelect,
+    bool primary = false,
+    Color? color,
+    bool enabled = true,
+    FocusNode? focusNode,
+    KeyEventResult Function(KeyEvent event)? onKey,
+  }) {
     return TvFocusable(
+      focusNode: focusNode,
+      onKey: onKey,
       onSelect: enabled ? (onSelect ?? () {}) : null,
       builder: (context, focused) => AnimatedContainer(
         duration: Zm.fast,
@@ -707,18 +1002,28 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
           color: !enabled
               ? Colors.white.withValues(alpha: 0.03)
               : focused
-                  ? Colors.white.withValues(alpha: 0.30)
-                  : primary
-                      ? Colors.white.withValues(alpha: 0.18)
-                      : Colors.white.withValues(alpha: 0.08),
+              ? Colors.white.withValues(alpha: 0.30)
+              : primary
+              ? Colors.white.withValues(alpha: 0.18)
+              : Colors.white.withValues(alpha: 0.08),
           border: Border.all(
-              color: Colors.white.withValues(alpha: !enabled ? 0.07 : focused ? 0.55 : 0.16), width: 1.2),
+            color: Colors.white.withValues(
+              alpha: !enabled
+                  ? 0.07
+                  : focused
+                  ? 0.55
+                  : 0.16,
+            ),
+            width: 1.2,
+          ),
         ),
-        child: Icon(icon,
-            size: primary ? 32 : 28,
-            color: !enabled
-                ? Colors.white.withValues(alpha: 0.25)
-                : color ?? (focused ? Colors.white : Colors.white.withValues(alpha: 0.86))),
+        child: Icon(
+          icon,
+          size: primary ? 32 : 28,
+          color: !enabled
+              ? Colors.white.withValues(alpha: 0.25)
+              : color ?? (focused ? Colors.white : Colors.white.withValues(alpha: 0.86)),
+        ),
       ),
     );
   }
@@ -735,14 +1040,14 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
     final duration = song == null
         ? Duration.zero
         : player.effectiveDuration > Duration.zero
-            ? player.effectiveDuration
-            : Duration(seconds: song.duration.round());
+        ? player.effectiveDuration
+        : Duration(seconds: song.duration.round());
     final raw = _scrubbing ?? player.position;
     final position = raw < Duration.zero
         ? Duration.zero
         : raw > duration
-            ? duration
-            : raw;
+        ? duration
+        : raw;
     final repeatIcon = switch (player.repeat) {
       MusicRepeat.all => Icons.repeat_rounded,
       MusicRepeat.one => Icons.repeat_one_rounded,
@@ -766,116 +1071,150 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
             border: Border.all(color: Colors.white.withValues(alpha: 0.20), width: 1.2),
             boxShadow: const [BoxShadow(color: Color(0x40000000), blurRadius: 30, offset: Offset(0, 12))],
           ),
-          child: Stack(children: [
-            Row(
-              children: [
-                const SizedBox(width: 14),
-                _glassCircle(
-                    icon: Icons.skip_previous_rounded, onSelect: widget.onPrev, enabled: hasSong && widget.onPrev != null),
-                const SizedBox(width: 8),
-                _glassCircle(
-                    icon: !hasSong ? Icons.play_arrow_rounded : player.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+          child: Stack(
+            children: [
+              Row(
+                children: [
+                  const SizedBox(width: 14),
+                  _glassCircle(
+                    icon: Icons.skip_previous_rounded,
+                    onSelect: widget.onPrev,
+                    enabled: hasSong && widget.onPrev != null,
+                  ),
+                  const SizedBox(width: 8),
+                  _glassCircle(
+                    icon: !hasSong
+                        ? Icons.play_arrow_rounded
+                        : player.paused
+                        ? Icons.play_arrow_rounded
+                        : Icons.pause_rounded,
                     onSelect: widget.onToggle,
                     enabled: hasSong && widget.onToggle != null,
-                    primary: true),
-                const SizedBox(width: 8),
-                _glassCircle(
-                    icon: Icons.skip_next_rounded, onSelect: widget.onNext, enabled: hasSong && widget.onNext != null),
-                const SizedBox(width: 18),
-                // 封面 + 曲名歌手：整块可点，进播放页；没歌时留空位保持布局稳定。
-                TvFocusable(
-                  onSelect: widget.onSelect,
-                  builder: (context, focused) => AnimatedContainer(
-                    duration: Zm.fast,
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(16),
-                      color: focused && hasSong ? Colors.white.withValues(alpha: 0.14) : Colors.transparent,
-                    ),
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(14),
-                        child: SizedBox(
-                          width: 56,
-                          height: 56,
-                          child: !hasSong
-                              ? ColoredBox(
-                                  color: Colors.white.withValues(alpha: 0.06),
-                                  child: Icon(Icons.music_note_rounded, size: 28, color: Colors.white24))
-                              : cover.isEmpty
+                    primary: true,
+                    focusNode: widget.playFocusNode,
+                    onKey: widget.onPlayKey,
+                  ),
+                  const SizedBox(width: 8),
+                  _glassCircle(
+                    icon: Icons.skip_next_rounded,
+                    onSelect: widget.onNext,
+                    enabled: hasSong && widget.onNext != null,
+                  ),
+                  const SizedBox(width: 18),
+                  // 封面 + 曲名歌手：整块可点，进播放页；没歌时留空位保持布局稳定。
+                  TvFocusable(
+                    onSelect: widget.onSelect,
+                    builder: (context, focused) => AnimatedContainer(
+                      duration: Zm.fast,
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(16),
+                        color: focused && hasSong ? Colors.white.withValues(alpha: 0.14) : Colors.transparent,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(14),
+                            child: SizedBox(
+                              width: 56,
+                              height: 56,
+                              child: !hasSong
+                                  ? ColoredBox(
+                                      color: Colors.white.withValues(alpha: 0.06),
+                                      child: Icon(Icons.music_note_rounded, size: 28, color: Colors.white24),
+                                    )
+                                  : cover.isEmpty
                                   ? ColoredBox(
                                       color: Colors.white12,
-                                      child: Icon(Icons.music_note_rounded, size: 28, color: Colors.white70))
+                                      child: Icon(Icons.music_note_rounded, size: 28, color: Colors.white70),
+                                    )
                                   : NetImage(url: Uri.parse(cover), headers: headers, width: 56, height: 56),
-                        ),
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 260),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  song?.title ?? '',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Zt.label.copyWith(
+                                    fontSize: 22,
+                                    color: hasSong ? Colors.white : Colors.white24,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  song?.artist ?? '',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Zt.caption.copyWith(
+                                    fontSize: 16,
+                                    color: hasSong ? Colors.white70 : Colors.white24,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 16),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 260),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(song?.title ?? '',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Zt.label.copyWith(fontSize: 22, color: hasSong ? Colors.white : Colors.white24)),
-                            const SizedBox(height: 3),
-                            Text(song?.artist ?? '',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Zt.caption.copyWith(fontSize: 16, color: hasSong ? Colors.white70 : Colors.white24)),
-                          ],
-                        ),
-                      ),
-                    ]),
+                    ),
                   ),
-                ),
-                // 中间留给「当前滚动歌词」：把 Spacer 换成 Expanded 撑满
-                // 歌名块与时间之间的空隙，歌词靠这条约束自己裁。
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.only(left: 18, right: 16),
-                    child: _BarLyric(lines: lrc, player: player),
+                  // 中间留给「当前滚动歌词」：把 Spacer 换成 Expanded 撑满
+                  // 歌名块与时间之间的空隙，歌词靠这条约束自己裁。
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 18, right: 16),
+                      child: _BarLyric(lines: lrc, player: player),
+                    ),
                   ),
-                ),
-                // 两端时间跟着进度走；窄窗口时先被挤掉的是这段文字，不影响按钮。
-                Text(_clock(position), style: Zt.caption.copyWith(fontSize: 15, color: Colors.white60)),
-                const SizedBox(width: 8),
-                Text(_clock(duration), style: Zt.caption.copyWith(fontSize: 15, color: Colors.white38)),
-                const SizedBox(width: 12),
-                _glassCircle(
-                  icon: song?.favorite == true ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                  onSelect: widget.onFavorite,
-                  enabled: hasSong && widget.onFavorite != null,
-                  color: song?.favorite == true ? const Color(0xFFFF5A76) : null,
-                ),
-                const SizedBox(width: 8),
-                _glassCircle(icon: repeatIcon, onSelect: widget.onCycleRepeat),
-                const SizedBox(width: 8),
-                // 音量：与播放页同一个控件，尺寸收到 54 跟圆钮齐平；没歌时置灰。
-                VolumeControl(player: player, size: 54, iconSize: 28, primary: true, enabled: hasSong),
-                const SizedBox(width: 8),
-                _glassCircle(icon: Icons.queue_music_rounded, onSelect: hasSong ? widget.onQueue : null, enabled: hasSong),
-                const SizedBox(width: 16),
-              ],
-            ),
-            // 贯穿底部的进度条：细、贴边，拖动/点击都直接 seek。
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: _BarSeek(
-                position: position,
-                duration: duration,
-                onScrub: (d) => setState(() => _scrubbing = d),
-                onScrubEnd: (d) {
-                  setState(() => _scrubbing = null);
-                  widget.onSeekEnd(d);
-                },
+                  // 两端时间跟着进度走；窄窗口时先被挤掉的是这段文字，不影响按钮。
+                  Text(_clock(position), style: Zt.caption.copyWith(fontSize: 15, color: Colors.white60)),
+                  const SizedBox(width: 8),
+                  Text(_clock(duration), style: Zt.caption.copyWith(fontSize: 15, color: Colors.white38)),
+                  const SizedBox(width: 12),
+                  _glassCircle(
+                    icon: song?.favorite == true ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                    onSelect: widget.onFavorite,
+                    enabled: hasSong && widget.onFavorite != null,
+                    color: song?.favorite == true ? const Color(0xFFFF5A76) : null,
+                  ),
+                  const SizedBox(width: 8),
+                  _glassCircle(icon: repeatIcon, onSelect: widget.onCycleRepeat),
+                  const SizedBox(width: 8),
+                  // 音量：与播放页同一个控件，尺寸收到 54 跟圆钮齐平；没歌时置灰。
+                  VolumeControl(player: player, size: 54, iconSize: 28, primary: true, enabled: hasSong),
+                  const SizedBox(width: 8),
+                  _glassCircle(
+                    icon: Icons.queue_music_rounded,
+                    onSelect: hasSong ? widget.onQueue : null,
+                    enabled: hasSong,
+                  ),
+                  const SizedBox(width: 16),
+                ],
               ),
-            ),
-          ]),
+              // 贯穿底部的进度条：细、贴边，拖动/点击都直接 seek。
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: _BarSeek(
+                  position: position,
+                  duration: duration,
+                  onScrub: (d) => setState(() => _scrubbing = d),
+                  onScrubEnd: (d) {
+                    setState(() => _scrubbing = null);
+                    widget.onSeekEnd(d);
+                  },
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -891,12 +1230,7 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
 /// 播放条底部的贯穿进度条。高度只有 4px 但命中区撑到 22px，好点也好拖。
 /// 焦点用亮度表达（放大 thumb 会把细条撑破），不做 reveal。
 class _BarSeek extends StatefulWidget {
-  const _BarSeek({
-    required this.position,
-    required this.duration,
-    required this.onScrub,
-    required this.onScrubEnd,
-  });
+  const _BarSeek({required this.position, required this.duration, required this.onScrub, required this.onScrubEnd});
 
   final Duration position;
   final Duration duration;
@@ -926,43 +1260,44 @@ class _BarSeekState extends State<_BarSeek> {
     return TvFocusable(
       reveal: false,
       onSelect: () {},
-      builder: (context, focused) => LayoutBuilder(builder: (context, box) {
-        final w = box.maxWidth;
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapDown: (d) => _pick(d.localPosition.dx, w, end: true),
-          onHorizontalDragUpdate: (d) => _pick(d.localPosition.dx, w),
-          onHorizontalDragEnd: (_) {},
-          child: SizedBox(
-            height: 22,
-            child: Stack(children: [
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: Container(
-                  height: 3,
-                  color: Colors.white.withValues(alpha: focused ? 0.22 : 0.14),
-                ),
-              ),
-              Positioned(
-                left: 0,
-                bottom: 0,
-                width: (w * _fraction).clamp(0.0, w),
-                child: Container(
-                  height: 3,
-                  decoration: BoxDecoration(
-                    color: focused ? Colors.white : Colors.white.withValues(alpha: 0.85),
-                    boxShadow: focused
-                        ? [BoxShadow(color: Colors.white.withValues(alpha: 0.5), blurRadius: 10)]
-                        : null,
+      builder: (context, focused) => LayoutBuilder(
+        builder: (context, box) {
+          final w = box.maxWidth;
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapDown: (d) => _pick(d.localPosition.dx, w, end: true),
+            onHorizontalDragUpdate: (d) => _pick(d.localPosition.dx, w),
+            onHorizontalDragEnd: (_) {},
+            child: SizedBox(
+              height: 22,
+              child: Stack(
+                children: [
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: Container(height: 3, color: Colors.white.withValues(alpha: focused ? 0.22 : 0.14)),
                   ),
-                ),
+                  Positioned(
+                    left: 0,
+                    bottom: 0,
+                    width: (w * _fraction).clamp(0.0, w),
+                    child: Container(
+                      height: 3,
+                      decoration: BoxDecoration(
+                        color: focused ? Colors.white : Colors.white.withValues(alpha: 0.85),
+                        boxShadow: focused
+                            ? [BoxShadow(color: Colors.white.withValues(alpha: 0.5), blurRadius: 10)]
+                            : null,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ]),
-          ),
-        );
-      }),
+            ),
+          );
+        },
+      ),
     );
   }
 }
@@ -993,91 +1328,108 @@ class _QueueSheet extends StatelessWidget {
             ),
             border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.20), width: 1.2)),
           ),
-          child: Column(children: [
-            const SizedBox(height: 14),
-            Container(
-              width: 46,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.3),
-                borderRadius: BorderRadius.circular(2),
+          child: Column(
+            children: [
+              const SizedBox(height: 14),
+              Container(
+                width: 46,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.3),
+                  borderRadius: BorderRadius.circular(2),
+                ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(28, 16, 28, 12),
-              child: Row(children: [
-                Text(context.l10n.musicQueue,
-                    style: Zt.title.copyWith(fontSize: 24, color: Colors.white)),
-                const SizedBox(width: 12),
-                Text(context.l10n.musicTrackCount(songs.length),
-                    style: Zt.caption.copyWith(fontSize: 16, color: Colors.white54)),
-              ]),
-            ),
-            Expanded(
-              child: ListView.builder(
-                padding: const EdgeInsets.only(bottom: 24),
-                itemCount: songs.length,
-                itemBuilder: (context, i) {
-                  final song = songs[i];
-                  final on = i == player.index;
-                  final cover = api?.coverUrl(song.coverId, size: 200) ?? '';
-                  return TvFocusable(
-                    autofocus: on,
-                    onSelect: () => onPick(i),
-                    builder: (context, focused) => Container(
-                      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(14),
-                        color: focused
-                            ? Colors.white.withValues(alpha: 0.16)
-                            : on
-                                ? Colors.white.withValues(alpha: 0.07)
-                                : Colors.transparent,
-                      ),
-                      child: Row(children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(10),
-                          child: SizedBox(
-                            width: 48,
-                            height: 48,
-                            child: cover.isEmpty
-                                ? ColoredBox(
-                                    color: Zc.surfaceHigh,
-                                    child: Icon(Icons.music_note_rounded, size: 24, color: Zc.textMuted))
-                                : NetImage(url: Uri.parse(cover), width: 48, height: 48, headers: api?.coverHeaders()),
-                          ),
-                        ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Text(song.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Zt.label.copyWith(
-                                    fontSize: 20,
-                                    color: on ? Colors.white : Colors.white.withValues(alpha: 0.88),
-                                  )),
-                              const SizedBox(height: 2),
-                              Text(song.artist,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Zt.caption.copyWith(fontSize: 16, color: Colors.white54)),
-                            ],
-                          ),
-                        ),
-                        if (on)
-                          Icon(Icons.graphic_eq_rounded, size: 26, color: Colors.white.withValues(alpha: 0.9)),
-                      ]),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(28, 16, 28, 12),
+                child: Row(
+                  children: [
+                    Text(context.l10n.musicQueue, style: Zt.title.copyWith(fontSize: 24, color: Colors.white)),
+                    const SizedBox(width: 12),
+                    Text(
+                      context.l10n.musicTrackCount(songs.length),
+                      style: Zt.caption.copyWith(fontSize: 16, color: Colors.white54),
                     ),
-                  );
-                },
+                  ],
+                ),
               ),
-            ),
-          ]),
+              Expanded(
+                child: ListView.builder(
+                  padding: const EdgeInsets.only(bottom: 24),
+                  itemCount: songs.length,
+                  itemBuilder: (context, i) {
+                    final song = songs[i];
+                    final on = i == player.index;
+                    final cover = api?.coverUrl(song.coverId, size: 200) ?? '';
+                    return TvFocusable(
+                      autofocus: on,
+                      onSelect: () => onPick(i),
+                      builder: (context, focused) => Container(
+                        margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(14),
+                          color: focused
+                              ? Colors.white.withValues(alpha: 0.16)
+                              : on
+                              ? Colors.white.withValues(alpha: 0.07)
+                              : Colors.transparent,
+                        ),
+                        child: Row(
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(10),
+                              child: SizedBox(
+                                width: 48,
+                                height: 48,
+                                child: cover.isEmpty
+                                    ? ColoredBox(
+                                        color: Zc.surfaceHigh,
+                                        child: Icon(Icons.music_note_rounded, size: 24, color: Zc.textMuted),
+                                      )
+                                    : NetImage(
+                                        url: Uri.parse(cover),
+                                        width: 48,
+                                        height: 48,
+                                        headers: api?.coverHeaders(),
+                                      ),
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    song.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Zt.label.copyWith(
+                                      fontSize: 20,
+                                      color: on ? Colors.white : Colors.white.withValues(alpha: 0.88),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    song.artist,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Zt.caption.copyWith(fontSize: 16, color: Colors.white54),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (on)
+                              Icon(Icons.graphic_eq_rounded, size: 26, color: Colors.white.withValues(alpha: 0.9)),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

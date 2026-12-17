@@ -25,22 +25,23 @@ import 'package:zerk_play/ui/pages/fn_music/fn_music_home_page.dart';
 import 'package:zerk_play/ui/pages/fn_music/fn_music_player_page.dart';
 
 Map<String, Object?> songJson(int i, {String? title}) => {
-      'guid': 't$i',
-      'title': title ?? '歌曲$i',
-      'duration': 200000,
-      'isFavorite': false,
-      'artists': [
-        {'guid': 'a$i', 'name': '歌手$i'}
-      ],
-      'album': {'guid': 'al$i', 'name': '专辑$i'},
-      'coverId': 'cv$i',
-      'codec': 'flac',
-    };
+  'guid': 't$i',
+  'title': title ?? '歌曲$i',
+  'duration': 200000,
+  'isFavorite': false,
+  'artists': [
+    {'guid': 'a$i', 'name': '歌手$i'},
+  ],
+  'album': {'guid': 'al$i', 'name': '专辑$i'},
+  'coverId': 'cv$i',
+  'codec': 'flac',
+};
 
 http.Response ok([Object? data]) => http.Response.bytes(
-    utf8.encode(jsonEncode({'code': 0, 'msg': '', 'data': data})),
-    200,
-    headers: {'content-type': 'application/json; charset=utf-8'});
+  utf8.encode(jsonEncode({'code': 0, 'msg': '', 'data': data})),
+  200,
+  headers: {'content-type': 'application/json; charset=utf-8'},
+);
 
 /// 假后端：各行各给一点数据、不是空列表，否则行不会渲染。歌词可从外面改。
 class FakeBackend {
@@ -73,14 +74,24 @@ class FakeBackend {
         });
       }
       if (path.endsWith('/api/v1/favorite-track/list')) {
-        return ok({'list': [songJson(10, title: '喜欢的歌')], 'total': 1});
+        return ok({
+          'list': [songJson(10, title: '喜欢的歌')],
+          'total': 1,
+        });
       }
       if (path.endsWith('/api/v1/play-history/list')) {
-        return ok({'list': [songJson(1, title: '我不难过')], 'total': 1});
+        return ok({
+          'list': [songJson(1, title: '我不难过')],
+          'total': 1,
+        });
       }
       if (path.endsWith('/api/v1/lyric/list')) {
         final id = request.url.queryParameters['trackGUID'] ?? '';
-        return ok({'list': [{'content': lrcByTrack[id] ?? lrc}]});
+        return ok({
+          'list': [
+            {'content': lrcByTrack[id] ?? lrc},
+          ],
+        });
       }
       return ok({'list': [], 'total': 0});
     });
@@ -117,12 +128,14 @@ Future<void> _pumpApp(WidgetTester tester, AppServices services, Widget home) as
   tester.view.physicalSize = const Size(2560, 1920);
   tester.view.devicePixelRatio = 2.0; // 1280x960 逻辑
   addTearDown(tester.view.reset);
-  await tester.pumpWidget(MaterialApp(
-    locale: const Locale('zh'),
-    supportedLocales: L10n.supportedLocales,
-    localizationsDelegates: L10n.localizationsDelegates,
-    home: AppServicesScope(services: services, child: home),
-  ));
+  await tester.pumpWidget(
+    MaterialApp(
+      locale: const Locale('zh'),
+      supportedLocales: L10n.supportedLocales,
+      localizationsDelegates: L10n.localizationsDelegates,
+      home: AppServicesScope(services: services, child: home),
+    ),
+  );
 }
 
 void main() {
@@ -143,9 +156,7 @@ void main() {
     // 入口卡与行标题同名（「最近播放」「最近添加」），取行标题那份：
     // 行标题字号 26，入口卡标签 15。
     double rowTitleY(String label) => tester
-        .getTopLeft(find.byWidgetPredicate(
-          (w) => w is Text && w.data == label && (w.style?.fontSize ?? 0) >= 26,
-        ))
+        .getTopLeft(find.byWidgetPredicate((w) => w is Text && w.data == label && (w.style?.fontSize ?? 0) >= 26))
         .dy;
     final recent = rowTitleY('最近播放');
     final playlists = rowTitleY('歌单');
@@ -172,9 +183,8 @@ void main() {
       );
     }
     // 四张卡横排：中心点 y 相同，x 递增。
-    Offset centerOf(String label) => tester.getCenter(
-          find.byWidgetPredicate((w) => w is Text && w.data == label && (w.style?.fontSize ?? 0) == 15),
-        );
+    Offset centerOf(String label) =>
+        tester.getCenter(find.byWidgetPredicate((w) => w is Text && w.data == label && (w.style?.fontSize ?? 0) == 15));
     final roam = centerOf('漫游');
     final fav = centerOf(l10n.musicFavorites);
     final recent = centerOf(l10n.musicRecentPlayed);
@@ -244,7 +254,8 @@ void main() {
     // AnimatedDefaultTextStyle 里，Text 自己不带 style；读祖先的样式。
     TextStyle styleOf(String text) {
       final rich = tester.widget<AnimatedDefaultTextStyle>(
-          find.ancestor(of: find.text(text), matching: find.byType(AnimatedDefaultTextStyle)).first);
+        find.ancestor(of: find.text(text), matching: find.byType(AnimatedDefaultTextStyle)).first,
+      );
       return rich.style;
     }
 
@@ -333,6 +344,182 @@ void main() {
     await _drain(tester);
   });
 
+  testWidgets('首页键盘：末行 ↓ 到悬浮条播放钮，←→ 在控制条按钮间移动，↑ 回漫游卡', (tester) async {
+    final backend = FakeBackend(_lrc);
+    final services = await _services(backend);
+    final api = services.music!;
+    MusicPlayer.instance.debugSeedQueue([songOf(1)], api: api);
+    await _pumpApp(tester, services, const FnMusicHomePage());
+    await tester.pumpAndSettle();
+
+    // 先聚焦最近播放行的第一张卡片。
+    FocusNode? chipNode;
+    for (final e in find.byType(Focus).evaluate()) {
+      final w = e.widget as Focus;
+      final n = w.focusNode;
+      if (n == null || !w.canRequestFocus) continue;
+      final r = n.rect;
+      if (r.top > 150 && r.bottom < 600 && r.left < 200 && r.width > 100) {
+        chipNode = n;
+        break;
+      }
+    }
+    expect(chipNode, isNotNull);
+    chipNode!.requestFocus();
+    await tester.pumpAndSettle();
+
+    // 逐行往下：最近播放 → 歌单 → 喜欢的歌曲 → 最近添加（不足时停在最后一个有内容的行）。
+    final rows = <Rect>[];
+    for (var i = 0; i < 8; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      final f = FocusManager.instance.primaryFocus!;
+      rows.add(f.rect);
+      if (f.debugLabel == 'fnmusic-bar-play') break;
+    }
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'fnmusic-bar-play', reason: '最后一行按 ↓ 焦点应该落在悬浮条的播放/暂停按钮上');
+    final playRect = rows.last;
+    // 左右键：在控制条内移动（同一横排的其它圆钮），再向左回到播放钮。
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    final right = FocusManager.instance.primaryFocus!;
+    expect((right.rect.center.dy - playRect.center.dy).abs(), lessThan(14), reason: '→ 应移到同一排的控制条按钮');
+    expect(right.rect.left, greaterThan(playRect.left));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'fnmusic-bar-play');
+
+    // 播放钮 ↑：回到顶部「漫游」卡。
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'fnmusic-roam-card');
+
+    // 漫游卡 ↓ 回到第一行；第一行 ↑ 回到漫游卡。
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, isNot('fnmusic-roam-card'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'fnmusic-roam-card');
+    await _drain(tester);
+  });
+
+  testWidgets('首页入口卡位置在时钟胶囊下面，1080p 末行完整露出（悬浮条上方）', (tester) async {
+    final backend = FakeBackend(_lrc);
+    final services = await _services(backend);
+    await _pumpApp(tester, services, const FnMusicHomePage());
+    // _pumpApp 会先把 view 设成 2560x1920@2.0，这里改回 1080p 逻辑尺寸。
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1.0;
+    await tester.pumpAndSettle();
+
+    // 入口卡整排：卡在右上角时钟胶囊（WindowCorner）下面，不与其重叠。
+    final cards = find.byWidgetPredicate((w) => w.runtimeType.toString() == 'MusicEntryCard');
+    expect(cards.evaluate(), isNotEmpty);
+
+    // 右上角时钟胶囊：源自真实组件 WindowCorner（宽 164，top 12 高 40），
+    // 没有它时退回按规格的 12~52 / 右缘 164 区域。
+    Rect corner = const Rect.fromLTRB(1920 - 16 - 164, 12, 1920 - 16, 52);
+    var cornerFound = false;
+    final cornerFinder = find.byWidgetPredicate((w) => w.runtimeType.toString() == 'WindowCorner');
+    if (cornerFinder.evaluate().isNotEmpty) {
+      corner = tester.getRect(cornerFinder.first);
+      cornerFound = true;
+    }
+    // MusicEntryCard 的盒子是它的 TvFocusable 包裹（由 AnimatedScale 撑满），
+    // 量这个才拿得到整张卡的上下边。
+    // 入口卡整排的外框：卡片根是 TvFocusable，它的 RenderObject 直接给
+    // 整张卡的矩形（含入口行 Padding 后的 top）。
+    double top = double.infinity;
+    var cornerOverlap = 0;
+    var entryBottom = 0.0;
+    for (final e in cards.evaluate()) {
+      final box = e.renderObject as RenderBox;
+      final r = box.localToGlobal(Offset.zero) & box.size;
+      if (r.top < top) top = r.top;
+      if (r.bottom > entryBottom) entryBottom = r.bottom;
+      if (r.overlaps(corner)) cornerOverlap++;
+    }
+    // 整排入口卡顶边 ≥ 时钟胶囊底边（真实挂载了 WindowCorner 就断言不重叠；
+    // 默认的测试 App 没挂外壳时按规格区域算）。
+    expect(top, greaterThanOrEqualTo(corner.bottom), reason: '入口卡整排整体在时钟下面');
+    if (cornerFound) expect(cornerOverlap, 0, reason: '入口卡不能和右上角时钟胶囊重叠（$corner）');
+
+    // 最后一行（最近添加）底边要在底部悬浮条上面（条顶 1080 - 18 - 88 = 974）。
+    // 假后端的专辑叫「最近专辑一」；取它那张卡的 Focus 框作为末行底边。
+    final lastChip = find.text('最近专辑一');
+    expect(lastChip, findsWidgets);
+    final rowBottom = tester.getRect(find.ancestor(of: lastChip.first, matching: find.byType(Focus)).first).bottom;
+    expect(rowBottom, lessThanOrEqualTo(974), reason: '1080p 下不滚动就能完整露出末行，不能被悬浮条压住');
+    // 数据行在入口行下面：末行的卡片底边在入口卡底边之下，且首行卡片也在。
+    expect(rowBottom, greaterThan(entryBottom), reason: '数据行应排在入口行下面');
+    // 假后端最近播放行的歌名「我不难过」也应在同一屏内（不是被入口行盖住/滚出去）。
+    final recentSong = find.text('我不难过');
+    expect(recentSong, findsWidgets);
+    final recentTop = tester.getRect(recentSong.first).top;
+    expect(recentTop, greaterThanOrEqualTo(entryBottom));
+    await _drain(tester);
+  });
+
+  testWidgets('音量条：展开后 3 秒无操作自动收起，焦点在钮上不收，离开后倒计时收起', (tester) async {
+    final backend = FakeBackend(_lrc);
+    final services = await _services(backend);
+    final api = services.music!;
+    MusicPlayer.instance.debugSeedQueue([songOf(1)], api: api);
+    await _pumpApp(tester, services, const FnMusicPlayerPage());
+    await tester.pumpAndSettle();
+
+    // 音量弹层：BackdropFilter + 0~100 的数字（fontSize 14）。
+    final popupNumber = find.byWidgetPredicate(
+      (w) => w is Text && RegExp(r'^\d+$').hasMatch(w.data ?? '') && w.style?.fontSize == 14,
+    );
+    expect(popupNumber, findsNothing, reason: '初始不该有音量弹层');
+
+    // 找音量钮的聚焦节点：图标是 volume_* 的 TvFocusable（Focus 祖先里
+    // debugLabel 为 volume-control 的那颗）。
+    final volIcon = find.byWidgetPredicate(
+      (w) =>
+          w is Icon &&
+          (w.icon == Icons.volume_up_rounded ||
+              w.icon == Icons.volume_down_rounded ||
+              w.icon == Icons.volume_off_rounded),
+    );
+    expect(volIcon, findsWidgets);
+    FocusNode? volNode;
+    for (var n = Focus.of(tester.element(volIcon.first)); ; n = n.parent!) {
+      if (n.debugLabel == 'volume-control') {
+        volNode = n;
+        break;
+      }
+      if (n.parent == null) break;
+    }
+    expect(volNode, isNotNull, reason: '音量钮应是 TvFocusable(focusNode: volume-control)');
+    volNode!.requestFocus();
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus, volNode);
+
+    // 确认键展开滑块（弹层里出现 0~100 的数字）。
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(popupNumber, findsOneWidget, reason: '音量弹层应已展开');
+
+    // 焦点还在音量钮上：超过 3 秒也**不该**收（正在操作/焦点在按钮）。
+    await tester.pump(const Duration(milliseconds: 3500));
+    expect(popupNumber, findsOneWidget, reason: '焦点仍在音量按钮时不该自动收起');
+
+    // 焦点离开（→ 去别的控制按钮）：3 秒内不该收，到 3 秒应自动收起。
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(volNode.hasFocus, isFalse);
+    await tester.pump(const Duration(milliseconds: 2600));
+    expect(popupNumber, findsOneWidget, reason: '离开按钮后 3 秒内不该收');
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+    expect(popupNumber, findsNothing, reason: '焦点离开音量钮 3 秒无操作应自动收起');
+    await tester.pumpAndSettle();
+    await _drain(tester);
+  });
+
   testWidgets('播放页：播放中返回键默认隐藏，从收藏按上键才显示并拿走焦点', (tester) async {
     final backend = FakeBackend(_lrc);
     final services = await _services(backend);
@@ -366,21 +553,21 @@ void main() {
 }
 
 FnMusicSong songOf(int i) => FnMusicSong(
-      id: 's$i',
-      title: '歌曲$i',
-      artist: '歌手$i',
-      artistId: 'a$i',
-      album: '专辑$i',
-      albumId: 'al$i',
-      coverId: 'cv$i',
-      duration: 200,
-      favorite: false,
-      codec: 'flac',
-      bitrate: 900,
-      sampleRate: 44100,
-      bitDepth: 16,
-      year: 2024,
-      trackNo: i,
-      discNo: 1,
-      createdAt: 0,
-    );
+  id: 's$i',
+  title: '歌曲$i',
+  artist: '歌手$i',
+  artistId: 'a$i',
+  album: '专辑$i',
+  albumId: 'al$i',
+  coverId: 'cv$i',
+  duration: 200,
+  favorite: false,
+  codec: 'flac',
+  bitrate: 900,
+  sampleRate: 44100,
+  bitDepth: 16,
+  year: 2024,
+  trackNo: i,
+  discNo: 1,
+  createdAt: 0,
+);

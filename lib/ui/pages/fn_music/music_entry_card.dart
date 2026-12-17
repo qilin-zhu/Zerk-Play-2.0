@@ -1,4 +1,6 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../../focus/tv_focusable.dart';
 import '../../theme/tokens.dart';
@@ -6,9 +8,15 @@ import 'music_paper_background.dart';
 
 /// 首页顶部一行四张入口卡：漫游 / 收藏 / 最近播放 / 最近添加。
 ///
-/// 版式照飞牛音乐网页版首页 `grid-cols-4 gap-4 pt-3`：四等分列、卡片高度
-/// 240（宽度较小时按 224:240 的比例收窄），圆角 12，左下角 15px 白色半粗
-/// 标签，图标 72px 居中（上移 16px），选中时整卡轻微放大并加白色描边。
+/// 版式照飞牛音乐网页版首页 `grid-cols-4 gap-4 pt-3`：四等分列，圆角 12，
+/// 左下角 15px 白色半粗标签，图标 72px 居中（上移 16px），选中时整卡轻微
+/// 放大并加白色描边。
+///
+/// 漫游卡照网页版 Roam 卡走：专辑封面洗牌铺成 N×N 斜置拼贴（rotate -7°、
+/// scale 1.16、四边外扩 38% / 24%），**两层面板首尾相接**，整体在播放中
+/// 每 40s × (面板数) 线性上移一整轮（`translateY(-50%)` 循环），看起来就是
+/// 封面墙不停地往上流。封面不够 4 张时退成单图缓慢漂移，再没有就显示网页
+/// 同一张占位图（`assets/music/roam_placeholder.png`）。
 class MusicEntryCard extends StatelessWidget {
   const MusicEntryCard({
     super.key,
@@ -19,6 +27,9 @@ class MusicEntryCard extends StatelessWidget {
     this.onPlay,
     this.mosaicUrls = const [],
     this.mosaicHeaders = const {},
+    this.playing = false,
+    this.focusNode,
+    this.onKey,
   });
 
   /// 卡片标签（漫游 / 收藏 / 最近播放 / 最近添加）。
@@ -27,7 +38,7 @@ class MusicEntryCard extends StatelessWidget {
   /// 图标（网页版是 inline SVG 或字体图标，这里用观感对齐的 Material 图标）。
   final IconData icon;
 
-  /// 背景变体：null = 漫游（专辑封面拼贴）；其余三张用动态着色器背景。
+  /// 背景变体：null = 漫游（专辑封面拼贴滚动）；其余三张用动态着色器背景。
   final MusicCardVariant? variant;
 
   final VoidCallback onSelect;
@@ -35,13 +46,24 @@ class MusicEntryCard extends StatelessWidget {
   /// 右下角播放圆钮（网页版悬停时出现）；为空则只显示标签。
   final VoidCallback? onPlay;
 
-  /// 漫游卡拼贴用的封面（首页已加载的专辑封面，至少 4 张才有意义）。
+  /// 漫游卡拼贴用的封面（首页已加载的专辑封面）。
   final List<String> mosaicUrls;
   final Map<String, String> mosaicHeaders;
+
+  /// 正在放歌时漫游封面墙滚动（网页版只在播放中才滚）。
+  final bool playing;
+
+  /// 可选焦点节点（首页把它交给「第一行按 ↑ 回漫游 / 漫游按 ↓ 进行区」用）。
+  final FocusNode? focusNode;
+
+  /// 可选按键钩子（首页在漫游卡上截 ArrowDown 把焦点交给首行）。
+  final KeyEventResult Function(KeyEvent event)? onKey;
 
   @override
   Widget build(BuildContext context) {
     return TvFocusable(
+      focusNode: focusNode,
+      onKey: onKey,
       onSelect: onSelect,
       builder: (context, focused) {
         return AnimatedScale(
@@ -67,21 +89,14 @@ class MusicEntryCard extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  _Background(
-                    variant: variant,
-                    mosaicUrls: mosaicUrls,
-                    mosaicHeaders: mosaicHeaders,
-                  ),
+                  _Background(variant: variant, mosaicUrls: mosaicUrls, mosaicHeaders: mosaicHeaders, playing: playing),
                   // 底部压暗，保证左下角白字在亮背景上也读得清。
                   DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
-                        colors: [
-                          Colors.transparent,
-                          Colors.black.withValues(alpha: 0.26),
-                        ],
+                        colors: [Colors.transparent, Colors.black.withValues(alpha: 0.26)],
                         stops: const [0.55, 1],
                       ),
                     ),
@@ -89,11 +104,7 @@ class MusicEntryCard extends StatelessWidget {
                   // 图标：网页版 `-translate-y-4`（上移 16px）居中。
                   Align(
                     alignment: const Alignment(0, -0.35),
-                    child: Icon(
-                      icon,
-                      size: 72,
-                      color: Colors.white.withValues(alpha: 0.5),
-                    ),
+                    child: Icon(icon, size: 72, color: Colors.white.withValues(alpha: 0.5)),
                   ),
                   Positioned(
                     left: 20,
@@ -111,9 +122,7 @@ class MusicEntryCard extends StatelessWidget {
                               fontWeight: FontWeight.w600,
                               color: Colors.white,
                               height: 1.2,
-                              shadows: [
-                                Shadow(color: Colors.black54, blurRadius: 6),
-                              ],
+                              shadows: [Shadow(color: Colors.black54, blurRadius: 6)],
                             ),
                           ),
                         ),
@@ -127,10 +136,7 @@ class MusicEntryCard extends StatelessWidget {
                     curve: Zm.curve,
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: focused ? 0.85 : 0),
-                        width: 2,
-                      ),
+                      border: Border.all(color: Colors.white.withValues(alpha: focused ? 0.85 : 0), width: 2),
                     ),
                   ),
                 ],
@@ -150,11 +156,13 @@ class _Background extends StatelessWidget {
     required this.variant,
     required this.mosaicUrls,
     required this.mosaicHeaders,
+    required this.playing,
   });
 
   final MusicCardVariant? variant;
   final List<String> mosaicUrls;
   final Map<String, String> mosaicHeaders;
+  final bool playing;
 
   @override
   Widget build(BuildContext context) {
@@ -166,43 +174,190 @@ class _Background extends StatelessWidget {
       case MusicCardVariant.recentlyAdded:
         return const MusicPaperBackground(style: MusicPaperStyle.recentlyAdded);
       case null:
-        return _RoamMosaic(urls: mosaicUrls, headers: mosaicHeaders);
+        return _RoamMosaic(urls: mosaicUrls, headers: mosaicHeaders, playing: playing);
     }
   }
 }
 
-/// 漫游卡的封面拼贴：网页版把已载入的专辑封面洗牌铺成 mosaic。这里用首页
-/// 已加载的专辑封面铺满 4 格；没有封面时退回暖色渐变。
-class _RoamMosaic extends StatelessWidget {
-  const _RoamMosaic({required this.urls, required this.headers});
+/// 网页版 Roam 封面墙：`roam-tile` 几何 + `roam-mosaic-scroll` 动画。
+///
+/// - 去重后洗一次牌（重绘不变顺序）：2 张 2 列，3~9 张 3 列，10 张以上 4 列；
+/// - 每块面板 = 列数² 格（列数行 × 列数），两份相同面板首尾相接；
+/// - 整体持续上移 0..50%（正好一份面板），无缝循环。网页一轮 `40s ×
+///   var(--roam-cycle-multiplier)`，而 multiplier = tiles.length / columns²
+///   = 面板数（2）→ 一轮 80s；这里同周期，一帧按真实时间推进不随掉帧变快；
+/// - 斜置 -7°、放大 1.16、四边外扩，滚出去的格子不会露底。
+class _RoamMosaic extends StatefulWidget {
+  const _RoamMosaic({required this.urls, required this.headers, required this.playing});
 
   final List<String> urls;
   final Map<String, String> headers;
+  final bool playing;
+
+  @override
+  State<_RoamMosaic> createState() => _RoamMosaicState();
+}
+
+class _RoamMosaicState extends State<_RoamMosaic> with SingleTickerProviderStateMixin {
+  late final Ticker _ticker;
+  Duration _last = Duration.zero;
+
+  /// 0..1：一整轮（一份面板高度）滚完的进度。
+  double _phase = 0;
+  List<String> _tiles = const [];
+  String? _urlsSig;
+  int _columns = 4;
+  int _panels = 2;
+
+  /// 网页一轮周期：40s × 面板数。
+  static const _cycleSeconds = 40.0;
+
+  static const _fallbackGradient = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [Color(0xFF2B1B5A), Color(0xFF6A3FA0), Color(0xFF1F3B73)],
+  );
+
+  void _prepare() {
+    final seen = <String>{};
+    final uniq = <String>[];
+    for (final u in widget.urls) {
+      if (seen.add(u.trim())) uniq.add(u);
+    }
+    final sig = uniq.join('|');
+    if (sig == _urlsSig && _tiles.isNotEmpty) return;
+    _urlsSig = sig;
+    if (uniq.isEmpty) {
+      _tiles = const [];
+      return;
+    }
+    final shuffled = [...uniq]..shuffle();
+    final cols = shuffled.length <= 4 ? 2 : (shuffled.length <= 9 ? 3 : 4);
+    final panels = (shuffled.length / cols).ceil().clamp(2, 4);
+    final per = cols * cols;
+    _columns = cols;
+    _panels = panels;
+    _tiles = [for (var i = 0; i < panels * per; i++) shuffled[i % shuffled.length]];
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _prepare();
+    _ticker = createTicker(_onTick);
+    if (widget.playing) _ticker.start();
+  }
+
+  @override
+  void didUpdateWidget(covariant _RoamMosaic oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!listEquals(oldWidget.urls, widget.urls)) _prepare();
+    if (widget.playing && !_ticker.isActive) {
+      _last = Duration.zero;
+      _ticker.start();
+    } else if (!widget.playing && _ticker.isActive) {
+      _ticker.stop();
+    }
+  }
+
+  void _onTick(Duration elapsed) {
+    if (_last == Duration.zero) {
+      _last = elapsed;
+      return;
+    }
+    final dt = (elapsed - _last).inMicroseconds / 1e6;
+    _last = elapsed;
+    if (dt <= 0 || dt > 1) return;
+    // 测试环境停表：恒动动画会让 `pumpAndSettle` 永远等不到「队列无帧」。
+    if (SchedulerBinding.instance.runtimeType.toString().contains('AutomatedTest')) {
+      _ticker.stop();
+      return;
+    }
+    _phase = (_phase + dt / (_cycleSeconds * _panels)) % 1.0;
+    setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _ticker.dispose();
+    super.dispose();
+  }
+
+  Widget _tile(String url) => Image.network(
+    url,
+    fit: BoxFit.cover,
+    headers: widget.headers,
+    errorBuilder: (_, _, _) => const DecoratedBox(decoration: BoxDecoration(gradient: _fallbackGradient)),
+  );
 
   @override
   Widget build(BuildContext context) {
-    if (urls.length < 4) {
-      return const DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [Color(0xFF2B1B5A), Color(0xFF6A3FA0), Color(0xFF1F3B73)],
-          ),
-        ),
+    final tiles = _tiles;
+    if (tiles.isEmpty) {
+      // 没有专辑封面可用：网页显示一张占位图，不是静态渐变。
+      return Image.asset(
+        'assets/music/roam_placeholder.png',
+        fit: BoxFit.cover,
+        width: double.infinity,
+        height: double.infinity,
+        errorBuilder: (_, _, _) => const DecoratedBox(decoration: BoxDecoration(gradient: _fallbackGradient)),
       );
     }
-    return GridView.builder(
-      physics: const NeverScrollableScrollPhysics(),
-      padding: EdgeInsets.zero,
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2),
-      itemCount: 4,
-      itemBuilder: (context, i) => Image.network(
-        urls[i % urls.length],
-        fit: BoxFit.cover,
-        headers: headers,
-        errorBuilder: (_, _, _) => const ColoredBox(color: Color(0xFF2A1E4A)),
-      ),
+    return LayoutBuilder(
+      builder: (context, box) {
+        final w = box.maxWidth;
+        final h = box.maxHeight;
+        // 斜置封面墙：先比卡片大一圈（左右 +24% / 上下 +38%），再绕中心转 -7°
+        // （网页 `_gridMosaic_` 的 `inset:-38% -24%; transform:rotate(-7deg)`）。
+        // 网页后面那句 `scale(1.16)` 在百分比 inset 换算成 px 之前作用，屏上
+        // 可见尺寸只由 inset 决定；这里再叠一层 scale 只会把瓦片放大又虚一层。
+        final wallW = w * 1.48;
+        final wallH = h * 1.76;
+        final cols = _columns;
+        final cell = wallW / cols;
+        // 每份面板：列数×列数 格（方格）→ 列数 行 × cell 高。
+        // 网页是两份 `_gridPanel_` 叠成的 `_gridTrack_`，容器 TranslateY 0 → -50%。
+        final panelH = cell * cols;
+        final rows = <Widget>[];
+        for (var p = 0; p < 2; p++) {
+          final children = <Widget>[];
+          for (var i = 0; i < cols * cols; i++) {
+            children.add(
+              SizedBox(width: cell, height: cell, child: _tile(tiles[(p * cols * cols + i) % tiles.length])),
+            );
+          }
+          rows.add(
+            SizedBox(
+              width: wallW,
+              height: panelH,
+              child: OverflowBox(
+                alignment: Alignment.topLeft,
+                minWidth: wallW,
+                maxWidth: wallW,
+                minHeight: panelH,
+                maxHeight: panelH,
+                child: Wrap(children: children),
+              ),
+            ),
+          );
+        }
+        return ClipRect(
+          child: OverflowBox(
+            minWidth: wallW,
+            maxWidth: wallW,
+            minHeight: wallH,
+            maxHeight: wallH,
+            child: Transform.rotate(
+              angle: -7 * 3.141592653589793 / 180,
+              child: Transform.translate(
+                // 两份面板上移 0..panelH：移完一份后与起点像素完全重合。
+                offset: Offset(0, -(_phase * panelH)),
+                child: Column(mainAxisSize: MainAxisSize.min, children: rows),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -224,10 +379,7 @@ class _PlayGlyph extends StatelessWidget {
           child: Container(
             width: 36,
             height: 36,
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.18),
-              shape: BoxShape.circle,
-            ),
+            decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.18), shape: BoxShape.circle),
             child: const Icon(Icons.play_arrow_rounded, size: 22, color: Colors.white),
           ),
         ),

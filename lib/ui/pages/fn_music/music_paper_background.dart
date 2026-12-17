@@ -19,7 +19,8 @@ import 'package:flutter/scheduler.dart';
 ///
 /// 网页按 30fps 动画，这里也钉在 30fps（每帧按真实时间差推进，掉帧不改变
 /// 动画速度）。着色器加载失败、测试环境取不到 FragmentProgram、或系统开了
-/// 「减弱动态效果」时，回退到静态渐变，卡片照样能用。
+/// 「减弱动态效果」时，回退到网页版同一张静态 PNG（`assets/music/paper_*.png`），
+/// 和网页在不支持 WebGL 时用的那张一模一样，卡片照样能用。
 class MusicPaperBackground extends StatefulWidget {
   const MusicPaperBackground({super.key, required this.style});
 
@@ -36,8 +37,9 @@ class _MusicPaperBackgroundState extends State<MusicPaperBackground>
 
   late final Ticker _ticker;
   ui.FragmentShader? _shader;
-  double _time = 41.5; // 对应网页第一帧基准
+  double _time = 0; // 网页 currentFrame 的秒数（tt = _time + 41.5）
   Duration _lastTick = Duration.zero;
+  Duration _sinceEmit = Duration.zero;
 
   static Future<ui.FragmentProgram?> _load() {
     if (_program != null) return Future.value(_program);
@@ -47,7 +49,8 @@ class _MusicPaperBackgroundState extends State<MusicPaperBackground>
         late final ui.FragmentProgram p;
         try {
           p = await ui.FragmentProgram.fromAsset('shaders/paper_flow.frag');
-        } catch (_) {
+        } catch (e) {
+          debugPrint('[music] paper shader load failed: $e');
           return null;
         }
         _program = p;
@@ -72,7 +75,6 @@ class _MusicPaperBackgroundState extends State<MusicPaperBackground>
       });
     }));
   }
-
 
   void _pump() {
     if (!mounted) return;
@@ -101,6 +103,10 @@ class _MusicPaperBackgroundState extends State<MusicPaperBackground>
       _ticker.stop();
       return;
     }
+    // 网页固定 30fps 刷帧（u_time 只在帧上更新）；这里同样每 1/30 秒才重建。
+    _sinceEmit += Duration(microseconds: (dt * 1e6).round());
+    if (_sinceEmit < const Duration(milliseconds: 33)) return;
+    _sinceEmit = Duration.zero;
     setState(() {});
   }
 
@@ -135,7 +141,7 @@ class _MusicPaperBackgroundState extends State<MusicPaperBackground>
         shader
           ..setFloat(0, w)
           ..setFloat(1, h)
-          ..setFloat(2, _time)
+          ..setFloat(2, _time + 41.5)
           ..setFloat(3, widget.style.scale)
           ..setFloat(4, widget.style.distortion)
           ..setFloat(5, widget.style.swirl);
@@ -158,13 +164,19 @@ class _MusicPaperBackgroundState extends State<MusicPaperBackground>
     );
   }
 
-  /// 静态回退：四色对角渐变（与网页的静态 PNG 观感一致）。
-  Widget _fallback() => DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: widget.style.colors,
+  /// 静态回退：网页版同一张 PNG（网页在不支持 WebGL / 减弱动态效果时也显示它）。
+  Widget _fallback() => Image.asset(
+        widget.style.fallbackAsset,
+        fit: BoxFit.cover,
+        width: double.infinity,
+        height: double.infinity,
+        errorBuilder: (_, _, _) => DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: widget.style.colors,
+            ),
           ),
         ),
       );
@@ -192,6 +204,7 @@ class MusicPaperStyle {
     required this.scale,
     required this.distortion,
     required this.swirl,
+    required this.fallbackAsset,
   });
 
   final List<Color> colors;
@@ -199,6 +212,7 @@ class MusicPaperStyle {
   final double scale;
   final double distortion;
   final double swirl;
+  final String fallbackAsset;
 
   static const favorites = MusicPaperStyle(
     colors: [
@@ -211,6 +225,7 @@ class MusicPaperStyle {
     scale: 0.9,
     distortion: 0.6,
     swirl: 0.2,
+    fallbackAsset: 'assets/music/paper_likes.png',
   );
 
   static const recent = MusicPaperStyle(
@@ -224,6 +239,7 @@ class MusicPaperStyle {
     scale: 1.5,
     distortion: 0.5,
     swirl: 0.08,
+    fallbackAsset: 'assets/music/paper_recent.png',
   );
 
   static const recentlyAdded = MusicPaperStyle(
@@ -237,5 +253,6 @@ class MusicPaperStyle {
     scale: 1.4,
     distortion: 0.5,
     swirl: 0.06,
+    fallbackAsset: 'assets/music/paper_recently_added.png',
   );
 }
