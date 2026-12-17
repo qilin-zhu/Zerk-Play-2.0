@@ -10,6 +10,25 @@ import 'text_focus.dart';
 abstract final class InputMode {
   static final pointer = ValueNotifier<bool>(false);
 
+  /// 鼠标/触控板真正在移动（悬停位移超过阈值）时示数：页面叠加层上的返回键
+  /// 靠它决定显示/自动隐藏，只切换模式不够——切到 pointer 模式后鼠标停下，
+  /// 返回键也得自己收起。
+  static final pointerTick = ValueNotifier<int>(0);
+
+  /// 方向键/OK 等导航键按下时示数：用来把手势的「鼠标模式」切回键盘模式。
+  static final dpadTick = ValueNotifier<int>(0);
+
+  /// 最近一次鼠标移动的时刻。
+  static DateTime? pointerMovedAt;
+
+  /// 最近一次导航键按下的时刻（页面据此判断当前是键盘还是鼠标）。
+  static DateTime? lastKeyAt;
+
+  static void bumpKey() {
+    lastKeyAt = DateTime.now();
+    dpadTick.value++;
+  }
+
   static bool get isPointer => pointer.value;
 
   static void usePointer() => pointer.value = true;
@@ -50,6 +69,7 @@ class _InputModeDetectorState extends State<InputModeDetector> {
     LogicalKeyboardKey.numpadEnter,
     LogicalKeyboardKey.select,
     LogicalKeyboardKey.gameButtonA,
+    LogicalKeyboardKey.space,
   };
 
   @override
@@ -68,8 +88,10 @@ class _InputModeDetectorState extends State<InputModeDetector> {
     if (event is! KeyDownEvent || !_navKeys.contains(event.logicalKey)) return false;
     if (focusedTextField() != null) {
       InputMode.pointer.value = false;
+      InputMode.bumpKey();
       return false;
     }
+    InputMode.bumpKey();
     return InputMode.useDpad();
   }
 
@@ -80,7 +102,11 @@ class _InputModeDetectorState extends State<InputModeDetector> {
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerHover: (e) {
-        if (_isMouse(e) && e.delta.distanceSquared > 4) InputMode.usePointer();
+        if (_isMouse(e) && e.delta.distanceSquared > 4) {
+          InputMode.pointerMovedAt = DateTime.now();
+          InputMode.pointerTick.value++;
+          InputMode.usePointer();
+        }
       },
       onPointerDown: (e) {
         if (!_isMouse(e)) return;

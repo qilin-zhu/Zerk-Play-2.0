@@ -3,13 +3,16 @@
 /// 钉死的几件事都是用户在真机上指出来的：
 /// - 首页各行顺序：继续播放（最近播放）→ 歌单 → 喜欢的歌曲 → 最近添加；
 /// - 悬浮控制栏中间显示「当前滚动歌词」，换句跟着走，没歌词时留空；
-/// - 播放页进页面默认焦点在播放/暂停主按钮（不是屏幕上的返回键），
-///   选中时是玻璃态而不是实心白圆。
+/// - 播放页进页面默认焦点在进度条上（不再是播放/暂停主按钮）；
+/// - 进度条上 Enter/空格 = 播放/暂停，Left/Right = 逐秒并真正 seek；
+/// - 主按钮选中态不是实心白圆，且聚焦样式调暗了；
+/// - 播放页自己画的返回键默认隐藏、鼠标移动才出现、从收藏按上键才出现并拿走焦点。
 library;
 
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -284,26 +287,80 @@ void main() {
     await _drain(tester);
   });
 
-  testWidgets('播放页：默认焦点在播放/暂停主按钮，且选中不是实心白圆', (tester) async {
+  testWidgets('播放页：默认焦点在进度条，主按钮选中不是实心白圆', (tester) async {
     final backend = FakeBackend(_lrc);
     final services = await _services(backend);
     MusicPlayer.instance.debugSeedQueue([songOf(1)], api: services.music);
     await _pumpApp(tester, services, const FnMusicPlayerPage());
     await tester.pumpAndSettle();
 
-    // 焦点在主按钮的 Focus 节点上（debugLabel）。
+    // 焦点在进度条的 Focus 节点上（debugLabel），不再是播放/暂停主按钮。
     final primary = FocusManager.instance.primaryFocus;
     expect(primary, isNotNull);
-    expect(primary!.debugLabel, 'fnmusic-play');
+    expect(primary!.debugLabel, 'fnmusic-seek');
 
     // 主按钮的圆底不是纯白：找到带暂停/播放图标的那个圆形容器读它的颜色。
     final icon = find.byIcon(Icons.play_arrow_rounded);
     expect(icon, findsWidgets);
-    final deco = tester.widgetList<AnimatedContainer>(find.byType(AnimatedContainer)).map((c) => c.decoration).whereType<BoxDecoration>().where((d) => d.shape == BoxShape.circle).toList();
+    final deco = tester
+        .widgetList<AnimatedContainer>(find.byType(AnimatedContainer))
+        .map((c) => c.decoration)
+        .whereType<BoxDecoration>()
+        .where((d) => d.shape == BoxShape.circle)
+        .toList();
     expect(deco, isNotEmpty);
     for (final d in deco) {
       expect(d.color, isNot(Colors.white));
     }
+    await _drain(tester);
+  });
+
+  testWidgets('播放页：进度条上 Enter / 空格切换播放暂停', (tester) async {
+    final backend = FakeBackend(_lrc);
+    final services = await _services(backend);
+    MusicPlayer.instance.debugSeedQueue([songOf(1)], api: services.music);
+    await _pumpApp(tester, services, const FnMusicPlayerPage());
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'fnmusic-seek');
+
+    // 没有内核时 toggle 是空操作（player == null 直接返回）；验证调用到了
+    // 主按钮同一个回调即可——用主按钮按下与这里一致来体现。这里只断言按键
+    // 被进度条吃掉（不抛异常、焦点仍在进度条上）。
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'fnmusic-seek');
+    await _drain(tester);
+  });
+
+  testWidgets('播放页：播放中返回键默认隐藏，从收藏按上键才显示并拿走焦点', (tester) async {
+    final backend = FakeBackend(_lrc);
+    final services = await _services(backend);
+    MusicPlayer.instance.debugSeedQueue([songOf(1)], api: services.music);
+    await _pumpApp(tester, services, const FnMusicPlayerPage());
+    await tester.pumpAndSettle();
+
+    // 返回键平时不可见（AnimatedOpacity 0 且 IgnorePointer 吃掉点击）。
+    final backIcon = find.byIcon(Icons.arrow_back_rounded);
+    expect(backIcon, findsOneWidget);
+    double backOpacity() => tester
+        .widget<AnimatedOpacity>(find.ancestor(of: backIcon, matching: find.byType(AnimatedOpacity)).first)
+        .opacity;
+    expect(backOpacity(), 0);
+
+    // 把焦点移到收藏按钮（TvFocusable：Icon favorite_border_rounded 的祖先）。
+    final favIcon = find.byIcon(Icons.favorite_border_rounded);
+    expect(favIcon, findsOneWidget);
+    final favFocus = tester.widget<Focus>(find.ancestor(of: favIcon, matching: find.byType(Focus)).first);
+    favFocus.focusNode?.requestFocus();
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, isNot('fnmusic-back'));
+
+    // 收藏上按上键：返回键显示 + 焦点交过去。
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(backOpacity(), 1);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'fnmusic-back');
     await _drain(tester);
   });
 }

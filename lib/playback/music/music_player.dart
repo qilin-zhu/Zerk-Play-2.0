@@ -566,7 +566,16 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
   void seekTo(Duration target) {
     final player = _player;
     if (player == null) return;
-    final delta = target - player.state.value.position;
+    var clamped = target < Duration.zero ? Duration.zero : target;
+    final total = player.state.value.duration;
+    if (total > Duration.zero && clamped > total) clamped = total;
+    final delta = clamped - player.state.value.position;
+    if (delta == Duration.zero) return;
+    // 先改本地时钟再发命令：mpv 的 time-pos 回报有延迟（几十到几百毫秒），
+    // 这期间按暂停/播放或连按方向键，基准还是旧位置——画面回到旧进度、第二次
+    // 按键又从原处算。seek 失败/被吞时内核下一次回报会把时钟纠正回来。
+    // 进度时钟驱动歌词与父页面重画。
+    _progress.value = clamped;
     player.seekBy(delta);
   }
 

@@ -139,7 +139,12 @@ Route<T> tvRoute<T>(Widget page, {String? name}) {
     reverseTransitionDuration: const Duration(milliseconds: 220),
     pageBuilder: (_, _, _) => Material(
       color: Zc.background,
-      child: Stack(children: [Positioned.fill(child: page), const _PointerBackButton()]),
+      child: Stack(children: [
+        Positioned.fill(child: page),
+        // 音乐播放页（fnmusic:player）自己画左上角返回键（播放中默认隐藏，
+        // 鼠标移动或从收藏按上键才出现），不叠路由这边的。
+        if (name != 'fnmusic:player') const _PointerBackButton(),
+      ]),
     ),
     transitionsBuilder: (context, animation, secondary, child) {
       final curved = CurvedAnimation(parent: animation, curve: Zm.curve, reverseCurve: Curves.easeIn);

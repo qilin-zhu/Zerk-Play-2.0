@@ -9,6 +9,9 @@ import '../../../app/app_services.dart';
 import '../../../l10n/l10n.dart';
 import '../../../playback/music/music_player.dart';
 import '../../../services/fnmusic/fn_music_api.dart';
+import '../../core/input_mode.dart';
+import '../../core/navigation.dart' show BackIntent;
+import '../../core/ui_sounds.dart';
 import '../../focus/tv_focusable.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/hero_ambience.dart';
@@ -19,8 +22,10 @@ import 'lrc.dart';
 /// 音乐播放页。推到 rootNavigator 上，Back 退出后音乐继续在页面栈下面放；
 /// 音乐首页/详情页的「正在播放」入口随时回到这里。
 ///
-/// 键位：OK = 播放/暂停（播放钮 autofocus），Left/Right 在进度条上逐秒，
-/// Back = 退出页面不退队列。鼠标：拖进度条、点控制钮、点歌词行跳时间。
+/// 键位：进页面焦点在进度条上——Left/Right 逐秒并立刻跳转，OK/空格 = 播放/暂停；
+/// 其余按钮上 OK = 各自的动作；Back = 退出页面不退队列。鼠标：拖进度条、点控制钮、
+/// 点歌词行跳时间。播放中左上角返回键默认隐藏：鼠标动才出现，或从收藏按上键
+/// 把它叫出来并把焦点交给它。
 class FnMusicPlayerPage extends StatefulWidget {
   const FnMusicPlayerPage({super.key});
 
@@ -42,10 +47,18 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
   /// 进度条手动 seek 时暂停跟随真实 position，避免拖动中被 position 回写抖回去。
   Duration? _scrubbing;
 
-  /// 播放/暂停主按钮的焦点节点。页面经 rootNavigator 推上来时路由的
-  /// FocusScope 默认没有聚焦子节点，焦点会落在外层（屏幕上的返回键）；
-  /// 所以进页面后主动把焦点抢到主按钮上。
+  /// 播放/暂停主按钮与进度条的焦点节点。页面经 rootNavigator 推上来时路由的
+  /// FocusScope 默认没有聚焦子节点，焦点会落在外层；所以进页面后主动把焦点
+  /// 抢到进度条上（[initState] 里不直接聚焦主按钮了）。
   final _playNode = FocusNode(debugLabel: 'fnmusic-play');
+  final _seekNode = FocusNode(debugLabel: 'fnmusic-seek');
+
+  /// 左上角返回键：播放中默认隐藏，鼠标移动、悬停或从收藏按上键才显示。
+  final _backNode = FocusNode(debugLabel: 'fnmusic-back');
+  bool _backForced = false;
+  bool _backHover = false;
+  Timer? _backHideTimer;
+  bool _backPointerMode = false;
 
   @override
   void initState() {
@@ -53,15 +66,168 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
     MusicPlayer.instance.addListener(_onPlayer);
     _loadLrc();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && MusicPlayer.instance.current != null) _playNode.requestFocus();
+      if (mounted && MusicPlayer.instance.current != null) _seekNode.requestFocus();
     });
+    InputMode.pointerTick.addListener(_onMouseMove);
+    InputMode.dpadTick.addListener(_onKeyActivity);
   }
 
   @override
   void dispose() {
     MusicPlayer.instance.removeListener(_onPlayer);
+    InputMode.pointerTick.removeListener(_onMouseMove);
+    InputMode.dpadTick.removeListener(_onKeyActivity);
+    _backHideTimer?.cancel();
     _playNode.dispose();
+    _seekNode.dispose();
+    _backNode.dispose();
     super.dispose();
+  }
+
+  // ---- 左上角返回键 ----
+
+  /// 鼠标停住后返回键自动隐去的时间。
+  static const _backAutoHide = Duration(seconds: 3);
+
+  bool get _backRecent {
+    final t = InputMode.pointerMovedAt;
+    if (t == null) return false;
+    final k = InputMode.lastKeyAt;
+    // 键盘按过之后鼠标就算之前动过也不算「刚移动」。
+    if (k != null && k.isAfter(t)) return false;
+    return DateTime.now().difference(t) < _backAutoHide;
+  }
+
+  /// 返回键当前是否可见：被选中（按上键叫出来）、鼠标悬停、刚移动过鼠标。
+  bool get _backVisible => _backForced || _backHover || (_backPointerMode && _backRecent);
+
+  void _onMouseMove() {
+    if (!mounted) return;
+    // 这次移动发生在最近一次按键之后才算鼠标模式。
+    final t = InputMode.pointerMovedAt;
+    final k = InputMode.lastKeyAt;
+    if (_backPointerMode && t != null && k != null && k.isAfter(t)) return;
+    if (!_backPointerMode) _backPointerMode = true;
+    _backHideTimer?.cancel();
+    _backHideTimer = Timer(_backAutoHide, () {
+      if (mounted && !_backHover && !_backForced) setState(() {});
+    });
+    setState(() {});
+  }
+
+  void _onKeyActivity() {
+    if (!mounted) return;
+    _backHideTimer?.cancel();
+    if (_backPointerMode) setState(() => _backPointerMode = false);
+  }
+
+  /// 把返回键叫出来并把焦点交给它（收藏按钮上按上键）。焦点离开返回键后
+  /// 自动撤销「强制显示」。
+  void _focusBack() {
+    if (!mounted) return;
+    setState(() => _backForced = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _backNode.requestFocus();
+    });
+  }
+
+  void _unforceBack() {
+    if (!_backForced) return;
+    _backForced = false;
+    if (mounted) setState(() {});
+  }
+
+  void _leaveBack() {
+    _unforceBack();
+    if (MusicPlayer.instance.current != null) _seekNode.requestFocus();
+  }
+
+  void _back() {
+    if (_backNode.hasFocus || _backForced) {
+      _unforceBack();
+      // 焦点交还页面（进度条）而不是停在返回键上——返回键马上就要随页面退场。
+      if (MusicPlayer.instance.current != null) _seekNode.requestFocus();
+    }
+    UiSounds.play(UiSound.back);
+    final focus = FocusManager.instance.primaryFocus?.context;
+    final ctx = focus != null && focus.mounted ? focus : context;
+    Actions.maybeInvoke(ctx, const BackIntent());
+  }
+
+  Widget _backButton() {
+    final visible = _backVisible;
+    return Positioned(
+      left: 28,
+      top: 28,
+      child: IgnorePointer(
+        ignoring: !visible,
+        child: AnimatedOpacity(
+          opacity: visible ? 1 : 0,
+          duration: Zm.fast,
+          child: Focus(
+            focusNode: _backNode,
+            onFocusChange: (f) {
+              if (f) {
+                _backHideTimer?.cancel();
+                if (!_backForced && mounted) setState(() => _backForced = true);
+              } else {
+                _unforceBack();
+              }
+            },
+            onKeyEvent: (node, event) {
+              if (event is! KeyDownEvent) return KeyEventResult.ignored;
+              final k = event.logicalKey;
+              if (k == LogicalKeyboardKey.enter ||
+                  k == LogicalKeyboardKey.numpadEnter ||
+                  k == LogicalKeyboardKey.select ||
+                  k == LogicalKeyboardKey.gameButtonA ||
+                  k == LogicalKeyboardKey.space) {
+                _back();
+                return KeyEventResult.handled;
+              }
+              if (k == LogicalKeyboardKey.arrowDown || k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.arrowRight) {
+                _leaveBack();
+                return KeyEventResult.handled;
+              }
+              return KeyEventResult.ignored;
+            },
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              onEnter: (_) {
+                _backHideTimer?.cancel();
+                setState(() => _backHover = true);
+              },
+              onExit: (_) {
+                if (!mounted) return;
+                setState(() => _backHover = false);
+                _backHideTimer?.cancel();
+                _backHideTimer = Timer(_backAutoHide, () {
+                  if (mounted && !_backHover && !_backForced) setState(() {});
+                });
+              },
+              child: GestureDetector(
+                onTap: _back,
+                child: AnimatedContainer(
+                  duration: Zm.fast,
+                  width: 60,
+                  height: 60,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: _backHover || _backForced ? Colors.white : Zc.background.withValues(alpha: 0.7),
+                    border: Border.all(color: Colors.white.withValues(alpha: _backForced ? 1 : 0.4), width: _backForced ? 3 : 2),
+                    boxShadow: _backForced
+                        ? [BoxShadow(color: Colors.white.withValues(alpha: 0.45), blurRadius: 18)]
+                        : null,
+                  ),
+                  child: Icon(Icons.arrow_back_rounded,
+                      size: 32, color: _backHover || _backForced ? Zc.background : Colors.white),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   int _lastBuildMs = -1;
@@ -210,6 +376,15 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
                           icon: _fav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
                           color: _fav ? const Color(0xFFFF5A76) : Colors.white.withValues(alpha: 0.85),
                           onSelect: _toggleFav,
+                          // 收藏在右上角，再往上就是左上角那个平时藏着的返回键：
+                          // 按上键把返回键叫出来并把焦点交给它。
+                          onKey: (event) {
+                            if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.arrowUp) {
+                              _focusBack();
+                              return KeyEventResult.handled;
+                            }
+                            return KeyEventResult.ignored;
+                          },
                         ),
                       ]),
                       const SizedBox(height: 20),
@@ -240,6 +415,7 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
             ),
           );
         }),
+        _backButton(),
       ]),
     );
   }
@@ -266,9 +442,15 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
   // ---- 进度与控制 -----------------------------------------------------------
 
   /// 圆形玻璃按钮（收藏/重播/静音这类次级动作）。
-  Widget _roundButton({required IconData icon, Color? color, required VoidCallback onSelect}) {
+  Widget _roundButton({
+    required IconData icon,
+    Color? color,
+    required VoidCallback onSelect,
+    KeyEventResult Function(KeyEvent event)? onKey,
+  }) {
     return TvFocusable(
       onSelect: onSelect,
+      onKey: onKey,
       builder: (context, focused) => AnimatedContainer(
         duration: Zm.fast,
         width: 56,
@@ -299,8 +481,10 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
       const SizedBox(width: 14),
       Expanded(
         child: _SeekBar(
+          focusNode: _seekNode,
           position: position,
           duration: duration,
+          onToggle: _toggle,
           onScrub: (d) {
             _scrubbing = d;
             if (mounted) setState(() {});
@@ -308,6 +492,7 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
           onScrubEnd: (d) {
             _scrubbing = null;
             player.seekTo(d);
+            if (mounted) setState(() {});
           },
         ),
       ),
@@ -331,7 +516,8 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
       const SizedBox(width: 26),
       // 主按钮只在静止底上略亮一档；选中/聚焦态和旁边的小圆钮同一套玻璃样式
       // （半透明白 + 细亮边），不做实心白圆——那和其余按钮的反馈不一致。
-      // 进页面默认焦点落在这里而不是屏幕上的返回键（返回键是系统叠加层）。
+      // 选中态之前太亮（底 0.24 + 光晕 0.22），压在模糊封面上像一盏灯；收到和
+      // 小圆钮同级（底 0.16 / 边 0.42 / 光晕 0.10），图标也不再用纯白。
       TvFocusable(
         focusNode: _playNode,
         onSelect: _toggle,
@@ -341,16 +527,16 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
           height: 104,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: Colors.white.withValues(alpha: focused ? 0.24 : 0.10),
-            border: Border.all(color: Colors.white.withValues(alpha: focused ? 0.5 : 0.16), width: 1.2),
+            color: Colors.white.withValues(alpha: focused ? 0.16 : 0.10),
+            border: Border.all(color: Colors.white.withValues(alpha: focused ? 0.42 : 0.16), width: 1.2),
             boxShadow: focused
-                ? [BoxShadow(color: Colors.white.withValues(alpha: 0.22), blurRadius: 28, offset: const Offset(0, 6))]
+                ? [BoxShadow(color: Colors.white.withValues(alpha: 0.10), blurRadius: 20, offset: const Offset(0, 4))]
                 : const [BoxShadow(color: Color(0x33000000), blurRadius: 20, offset: Offset(0, 8))],
           ),
           child: Icon(
             player.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
             size: 56,
-            color: focused ? Colors.white : Colors.white70,
+            color: focused ? Colors.white.withValues(alpha: 0.92) : Colors.white70,
           ),
         ),
       ),
@@ -580,6 +766,8 @@ class _SeekBar extends StatefulWidget {
     required this.duration,
     required this.onScrub,
     required this.onScrubEnd,
+    this.focusNode,
+    required this.onToggle,
   });
 
   final Duration position;
@@ -587,17 +775,24 @@ class _SeekBar extends StatefulWidget {
   final ValueChanged<Duration> onScrub;
   final ValueChanged<Duration> onScrubEnd;
 
+  /// 父页面持有焦点（进页面默认聚焦在进度条上）。
+  final FocusNode? focusNode;
+
+  /// OK / Enter / 空格 = 播放/暂停（父页面的 [_FnMusicPlayerPageState._toggle]）。
+  final VoidCallback onToggle;
+
   @override
   State<_SeekBar> createState() => _SeekBarState();
 }
 
 class _SeekBarState extends State<_SeekBar> {
-  final _node = FocusNode(debugLabel: 'fnmusic-seek');
+  FocusNode? _ownNode;
+  FocusNode get _node => widget.focusNode ?? (_ownNode ??= FocusNode(debugLabel: 'fnmusic-seek'));
   Duration? _pending;
 
   @override
   void dispose() {
-    _node.dispose();
+    _ownNode?.dispose();
     super.dispose();
   }
 
@@ -606,8 +801,19 @@ class _SeekBarState extends State<_SeekBar> {
       : (widget.position.inMilliseconds / widget.duration.inMilliseconds).clamp(0.0, 1.0);
 
   KeyEventResult _onKey(KeyEvent event) {
+    final key = event.logicalKey;
+    // Enter / 空格 = 播放/暂停（TvFocusable 默认的 OK 激活会调 onSelect，
+    // 但这里 onSelect 为空——进度条单击是跳转不是开关；显式接给父页面）。
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.gameButtonA ||
+        key == LogicalKeyboardKey.space) {
+      if (event is KeyDownEvent) widget.onToggle();
+      return KeyEventResult.handled;
+    }
     if (event is KeyUpEvent) return KeyEventResult.ignored;
-    final dir = switch (event.logicalKey) {
+    final dir = switch (key) {
       LogicalKeyboardKey.arrowLeft => -1,
       LogicalKeyboardKey.arrowRight => 1,
       _ => 0,
@@ -615,8 +821,18 @@ class _SeekBarState extends State<_SeekBar> {
     if (dir == 0) return KeyEventResult.ignored;
     final total = widget.duration.inMilliseconds;
     if (total <= 0) return KeyEventResult.handled;
-    _pending = Duration(milliseconds: (widget.position.inMilliseconds + dir * 1000).clamp(0, total));
-    widget.onScrub(_pending!);
+    // 基准位置用上一次的目标（_pending），不用 widget.position：键盘连按
+    // 两次之间父页面还没重建，widget.position 还是旧值，第二次会从原处再
+    // 算一次 1 秒，永远走不动。
+    final base = (_pending ?? widget.position).inMilliseconds;
+    final next = Duration(milliseconds: (base + dir * 1000).clamp(0, total));
+    _pending = next;
+    // 先 onScrub（预览位置/歌词跟过去），再立刻 onScrubEnd 让内核真正跳过去：
+    // 之前只 onScrub、不 onScrubEnd，进度条动了但播放器没 seek，暂停/播放
+    // 后还是从老位置接着唱——和鼠标点进度条（走的 onScrubEnd）不一致。
+    widget.onScrub(next);
+    widget.onScrubEnd(next);
+    _pending = null;
     return KeyEventResult.handled;
   }
 
