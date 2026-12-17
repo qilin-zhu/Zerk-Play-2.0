@@ -32,6 +32,7 @@ class MediaRow extends StatefulWidget {
     this.zoneKey,
     this.initialIndex,
     this.itemExtent,
+    this.titleGap = 18,
   });
 
   final double left;
@@ -52,6 +53,9 @@ class MediaRow extends StatefulWidget {
 
   final double height;
   final double gap;
+
+  /// 行标题与卡片之间的间距（默认 18）。
+  final double titleGap;
 
   /// Item to line up with [left] the first time the row appears, instead of
   /// starting at the first card. Used by the details page so that opening
@@ -97,7 +101,7 @@ class _MediaRowState extends State<MediaRow> {
     );
     return Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
       Padding(
-        padding: EdgeInsets.only(left: widget.left, bottom: 18),
+        padding: EdgeInsets.only(left: widget.left, bottom: widget.titleGap),
         child: Row(children: [
           Text(widget.title, style: Zt.rowTitle),
           if (widget.trailingTitle != null) ...[const SizedBox(width: 16), widget.trailingTitle!],

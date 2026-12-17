@@ -24,6 +24,11 @@ abstract final class InputMode {
   /// 最近一次导航键按下的时刻（页面据此判断当前是键盘还是鼠标）。
   static DateTime? lastKeyAt;
 
+  /// 最近一次鼠标悬停的屏幕 Y（逻辑像素，相对主视图）：页面据此判断指针在
+  /// 哪一带（例如音乐首页悬浮条据此在指针落到行区时让开）。触屏/无指针时
+  /// 保持 [double.infinity]。
+  static double pointerY = double.infinity;
+
   static void bumpKey() {
     lastKeyAt = DateTime.now();
     dpadTick.value++;
@@ -104,6 +109,7 @@ class _InputModeDetectorState extends State<InputModeDetector> {
       onPointerHover: (e) {
         if (_isMouse(e) && e.delta.distanceSquared > 4) {
           InputMode.pointerMovedAt = DateTime.now();
+          InputMode.pointerY = e.position.dy;
           InputMode.pointerTick.value++;
           InputMode.usePointer();
         }

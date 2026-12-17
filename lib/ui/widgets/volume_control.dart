@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' show ImageFilter, TileMode;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show BoxParentData;
 import 'package:flutter/services.dart';
 
 import '../../playback/music/music_player.dart';
@@ -18,6 +19,11 @@ import '../theme/tokens.dart';
 /// 滑块展开后，没在调音量、焦点也不在音量钮上，[autoHide] 后自动收起；
 /// 鼠标悬停/焦点在按钮上/刚按过上下键/正在拖滑块都会重新计时。
 ///
+/// 滑块画在 **Overlay** 里（不是钮的子树里）：首页悬浮条是一条 `ClipRRect`
+/// 胶囊，画在钮里的弹层会被整条裁掉、或者压在数据行下面。挂到 Overlay 顶
+/// 层后它盖在整页之上，位置按钮的实时矩形算（[dropUp] = false 往正上方弹，
+/// 值为 true 时往正下方弹）。
+///
 /// 播放页和首页悬浮条共用，尺寸靠 [size] 调，别各自再画一份。
 class VolumeControl extends StatefulWidget {
   const VolumeControl({
@@ -28,6 +34,9 @@ class VolumeControl extends StatefulWidget {
     this.primary = false,
     this.enabled = true,
     this.autoHide = const Duration(seconds: 3),
+    this.focusNode,
+    this.onKey,
+    this.dropUp = false,
   });
 
   final MusicPlayer player;
@@ -44,6 +53,17 @@ class VolumeControl extends StatefulWidget {
   /// （也不在悬停/拖动滑块）就收起。零/负值表示不自动收。
   final Duration autoHide;
 
+  /// 外部给的焦点节点（首页悬浮条要按顺序在圆钮间走、往上跳回行区，得拿到
+  /// 这颗节点）。为空时控件自己建一颗 `volume-control`。
+  final FocusNode? focusNode;
+
+  /// 额外按键钩子（先于控件自带的 ↑/↓ 调音量调）。返回 ignored 会继续走默认。
+  final KeyEventResult Function(KeyEvent event)? onKey;
+
+  /// 弹层朝下展开（播放页底部那颗钮：上面是播放键/进度条，朝上弹会盖住它们）。
+  /// 首页悬浮条用默认的朝上。
+  final bool dropUp;
+
   @override
   State<VolumeControl> createState() => _VolumeControlState();
 }
@@ -56,18 +76,26 @@ class _VolumeControlState extends State<VolumeControl> {
   bool _dragging = false;
 
   /// 音量钮自己的焦点节点（标了 debugLabel 方便测试/排查）。
-  final _node = FocusNode(debugLabel: 'volume-control');
+  FocusNode? _ownNode;
+  FocusNode get _node => widget.focusNode ?? (_ownNode ??= FocusNode(debugLabel: 'volume-control'));
+
+  /// 音量钮的渲染盒：Overlay 里的弹层按这块矩形定位。
+  final _anchorKey = GlobalKey();
+
+  /// 弹层挂在 Overlay 上（不是钮的子树里）：见类注释。
+  OverlayEntry? _entry;
 
   @override
   void dispose() {
     _closeTimer?.cancel();
-    _node.dispose();
+    _removeEntry();
+    _ownNode?.dispose();
     super.dispose();
   }
 
   bool get _wantsOpen => _hover || _focused || _dragging;
 
-  /// 还需要开着就重新计时，否���立刻收起。悬停离开只给 260ms 缓冲（指针从
+  /// 还需要开着就重新计时，否则立刻收起。悬停离开只给 260ms 缓冲（指针从
   /// 钮移到滑块途中不闪掉）；其余情况走 [VolumeControl.autoHide]。
   void _armClose() {
     _closeTimer?.cancel();
@@ -82,7 +110,7 @@ class _VolumeControlState extends State<VolumeControl> {
         _armClose();
         return;
       }
-      setState(() => _open = false);
+      _setOpen(false);
     });
   }
 
@@ -116,22 +144,150 @@ class _VolumeControlState extends State<VolumeControl> {
     _armClose();
   }
 
-  KeyEventResult _onKey(KeyEvent event) {
-    if (!_open || event is KeyUpEvent) return KeyEventResult.ignored;
+  /// 自带按键：滑块展开时 ↑/↓ 调音量。外部钩子没吃（或没有钩子）才走这里；
+  /// 处理了交给上层吞掉，没处理就返回 ignored 继续冒泡。
+  void _fwdKey(KeyEvent event) {
+    if (!_open || event is! KeyDownEvent) return;
     switch (event.logicalKey) {
       case LogicalKeyboardKey.arrowUp:
         _nudge(1);
-        return KeyEventResult.handled;
+        return;
       case LogicalKeyboardKey.arrowDown:
         _nudge(-1);
-        return KeyEventResult.handled;
+        return;
     }
-    return KeyEventResult.ignored;
+  }
+
+  // ---- 弹层（Overlay）----
+
+  /// 钮的实时矩形（全局坐标），弹层贴着它摆。
+  Rect? _anchorRect() {
+    final ctx = _anchorKey.currentContext;
+    if (ctx == null) return null;
+    final box = ctx.findRenderObject();
+    if (box is! RenderBox || !box.hasSize || !box.attached) return null;
+    return box.localToGlobal(Offset.zero) & box.size;
+  }
+
+  void _setOpen(bool open) {
+    if (_open == open) return;
+    setState(() => _open = open);
+    if (open) {
+      _showEntry();
+    } else {
+      _removeEntry();
+    }
+  }
+
+  void _showEntry() {
+    if (_entry != null) return;
+    final overlay = Overlay.maybeOf(context);
+    if (overlay == null) return;
+    _popAnchor = null;
+    _popPos = null;
+    _entry = OverlayEntry(builder: _buildEntry);
+    overlay.insert(_entry!);
+    _schedulePopFollow();
+  }
+
+  void _removeEntry() {
+    final e = _entry;
+    _entry = null;
+    _popAnchor = null;
+    _popPos = null;
+    e?.remove();
+    e?.dispose();
+  }
+
+  /// 钮挪了/窗口缩了/音量变了：弹层重画一遍（内容不多，直接整块重建）。
+  void _markEntry() {
+    final e = _entry;
+    if (e == null || !e.mounted) return;
+    e.markNeedsBuild();
+  }
+
+  // ---- 弹层定位：每帧量钮的实时矩形，弹层跟着钮摆（滚动/缩放都不会错位）----
+
+  final _popKey = GlobalKey();
+  Offset? _popPos;
+  Rect? _popAnchor;
+  bool _popScheduled = false;
+
+  void _schedulePopFollow() {
+    if (_popScheduled) return;
+    _popScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _popScheduled = false;
+      if (!mounted || _entry == null) return;
+      final r = _anchorRect();
+      if (r == null || !r.isFinite) return;
+      if (_popAnchor == r) return;
+      _popAnchor = r;
+      // 弹层总高：上下 padding 16×2 + 数字 17 + 间隔 10 + 轨道 132；宽 52。
+      const popH = 16.0 + 17 + 10 + 132 + 16;
+      final top = widget.dropUp ? r.bottom + 10 : r.top - 10 - popH;
+      final pos = Offset(r.center.dx - 26, top);
+      if (_popPos != null && (_popPos! - pos).distance <= 0.5) return;
+      _popPos = pos;
+      // 已经是 RenderBox 的子级：直接改 BoxParentData.offset，下一帧就摆到位，
+      // 不用再重建 OverlayEntry（重建会延迟一帧，钮动的时候看着像弹层在抖）。
+      final box = _popKey.currentContext?.findRenderObject();
+      if (box is RenderBox && box.attached) {
+        final parent = box.parent;
+        if (parent is RenderBox) {
+          final origin = parent.localToGlobal(Offset.zero);
+          final pd = box.parentData;
+          if (pd is BoxParentData) {
+            pd.offset = pos - origin;
+            parent.markNeedsPaint();
+            return;
+          }
+        }
+      }
+      _markEntry();
+    });
+  }
+
+  /// 弹层内容（在 Overlay 里画：满屏 Stack，只占钮上方那一颗胶囊）。
+  Widget _buildEntry(BuildContext overlayContext) {
+    _schedulePopFollow();
+    final pos = _popPos;
+    return Stack(
+      children: [
+        if (pos != null)
+          Positioned(
+            left: pos.dx,
+            top: pos.dy,
+            width: 52,
+            child: KeyedSubtree(
+              key: _popKey,
+              child: _VolumePopup(
+                volume: widget.player.muted ? 0 : widget.player.volume,
+                onChanged: (v) {
+                  widget.player.setVolume(v);
+                  _touched();
+                  _markEntry();
+                },
+                onDragStart: () {
+                  _dragging = true;
+                  _cancelClose();
+                },
+                onDragEnd: () {
+                  _dragging = false;
+                  if (mounted) setState(() {});
+                  _armClose();
+                },
+              ),
+            ),
+          ),
+      ],
+    );
   }
 
   void _touched() {
     _cancelClose();
     if (mounted) setState(() {});
+    _markEntry();
   }
 
   IconData get _icon {
@@ -143,10 +299,10 @@ class _VolumeControlState extends State<VolumeControl> {
 
   @override
   Widget build(BuildContext context) {
-    final player = widget.player;
     final s = widget.size;
     if (!widget.enabled) {
       return SizedBox(
+        key: _anchorKey,
         width: s,
         height: s,
         child: DecoratedBox(
@@ -164,6 +320,7 @@ class _VolumeControlState extends State<VolumeControl> {
         if (!widget.enabled) return;
         _hover = true;
         _touched();
+        if (!_open) _setOpen(true);
       },
       onExit: (_) {
         _hover = false;
@@ -175,6 +332,7 @@ class _VolumeControlState extends State<VolumeControl> {
         }
       },
       child: SizedBox(
+        key: _anchorKey,
         width: s,
         height: s,
         child: Stack(
@@ -183,7 +341,12 @@ class _VolumeControlState extends State<VolumeControl> {
           children: [
             TvFocusable(
               focusNode: _node,
-              onKey: _onKey,
+              onKey: (event) {
+                final custom = widget.onKey?.call(event);
+                if (custom != null && custom != KeyEventResult.ignored) return custom;
+                _fwdKey(event);
+                return KeyEventResult.ignored;
+              },
               onFocusChange: (f) {
                 _focused = f;
                 if (f) {
@@ -196,7 +359,7 @@ class _VolumeControlState extends State<VolumeControl> {
               onSelect: () {
                 // 未展开时先展开（遥控器第一下），已展开则切静音。
                 if (!_open) {
-                  setState(() => _open = true);
+                  _setOpen(true);
                   _armClose();
                 } else {
                   _toggleMute();
@@ -212,7 +375,11 @@ class _VolumeControlState extends State<VolumeControl> {
                   color: focused
                       ? Colors.white.withValues(alpha: widget.primary ? 0.30 : 0.18)
                       : Colors.white.withValues(alpha: widget.primary ? 0.08 : 0.06),
-                  border: Border.all(color: Colors.white.withValues(alpha: focused ? 0.55 : 0.16), width: 1.2),
+                  // 选中态：纯白 3px 整圈框（和悬浮条圆钮、入口卡同一套白框规则）。
+                  border: Border.all(
+                    color: focused ? Colors.white : Colors.white.withValues(alpha: 0.16),
+                    width: focused ? 3 : 1.2,
+                  ),
                 ),
                 child: Icon(
                   _icon,
@@ -221,26 +388,6 @@ class _VolumeControlState extends State<VolumeControl> {
                 ),
               ),
             ),
-            if (_open)
-              Positioned(
-                bottom: s + 10,
-                child: _VolumePopup(
-                  volume: player.muted ? 0 : player.volume,
-                  onChanged: (v) {
-                    player.setVolume(v);
-                    _touched();
-                  },
-                  onDragStart: () {
-                    _dragging = true;
-                    _cancelClose();
-                  },
-                  onDragEnd: () {
-                    _dragging = false;
-                    if (mounted) setState(() {});
-                    _armClose();
-                  },
-                ),
-              ),
           ],
         ),
       ),

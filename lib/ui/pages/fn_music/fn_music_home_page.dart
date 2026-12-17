@@ -3,13 +3,14 @@ import 'dart:ui' show ImageFilter, TileMode;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
-import 'package:flutter/services.dart' show LogicalKeyboardKey, KeyDownEvent;
+import 'package:flutter/services.dart' show KeyDownEvent, KeyEvent, LogicalKeyboardKey;
 
 import '../../../app/app_services.dart';
 import '../../../core/log/app_log.dart';
 import '../../../l10n/l10n.dart';
 import '../../../playback/music/music_player.dart';
 import '../../../services/fnmusic/fn_music_api.dart';
+import '../../core/input_mode.dart';
 import '../../core/navigation.dart';
 import '../../focus/focus_zone.dart';
 import '../../focus/tv_focusable.dart';
@@ -68,9 +69,57 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   /// 纵向滚动控制器：键盘焦点从最后一行交给底部悬浮条时，把焦点滚回可视区。
   final _scroll = ScrollController();
 
-  /// 悬浮条第一颗（播放/暂停）与「漫游」入口卡：键盘上下贯通用。
+  /// 悬浮条第一颗（播放/暂停）与「漫游」封面墙：键盘上下贯通用。
   final _barPlayNode = FocusNode(debugLabel: 'fnmusic-bar-play');
   final _roamNode = FocusNode(debugLabel: 'fnmusic-roam-card');
+
+  /// 悬浮条的按键导航：从左到右一排圆钮各自一颗焦点节点。
+  /// 左右键沿「视觉顺序表」（[_barOrder]）走，不走 Flutter 几何遍历——悬浮条
+  /// 在 Stack 另一层，几何搜索会跳去数据行/侧栏。置灰（canRequestFocus=false）
+  /// 的会被跳过（没在放歌时只有循环模式还能用）。
+  final _barPrevNode = FocusNode(debugLabel: 'fnmusic-bar-prev');
+  final _barNextNode = FocusNode(debugLabel: 'fnmusic-bar-next');
+  final _barCoverNode = FocusNode(debugLabel: 'fnmusic-bar-cover');
+  final _barFavNode = FocusNode(debugLabel: 'fnmusic-bar-favorite');
+  final _barRepeatNode = FocusNode(debugLabel: 'fnmusic-bar-repeat');
+  final _barVolNode = FocusNode(debugLabel: 'fnmusic-bar-volume');
+  final _barQueueNode = FocusNode(debugLabel: 'fnmusic-bar-queue');
+
+  /// 悬浮条是否让开（鼠标在行区上、且不是键盘操作时置位）。
+  bool _barHidden = false;
+  Timer? _barShowTimer;
+
+  /// 鼠标在行区上停留多久才让开（转瞬划过不闪）。
+  static const Duration _barHideDelay = Duration(milliseconds: 450);
+
+  /// 最近一次键盘活动是否比鼠标活动新。
+  bool get _keyboardRecent {
+    final k = InputMode.lastKeyAt;
+    if (k == null) return false;
+    final p = InputMode.pointerMovedAt;
+    if (p != null && p.isAfter(k)) return false;
+    return DateTime.now().difference(k) < const Duration(seconds: 4);
+  }
+
+  List<FocusNode> get _barAllNodes => [
+    _barPrevNode,
+    _barPlayNode,
+    _barNextNode,
+    _barCoverNode,
+    _barFavNode,
+    _barRepeatNode,
+    _barVolNode,
+    _barQueueNode,
+  ];
+
+  /// 悬浮条里此刻用的节点，按视觉顺序（上一首 → 播放 → 下一首 → 封面 →
+  /// 收藏 → 循环 → 音量 → 队列）。可不可用只看节点是否挂在树里；圆钮的
+  /// 置灰只影响「按了没反应」，不影响左右导航停上去（否则只有一首歌时
+  /// 下一首/上一首会被 nodes 跳过，右移看起来像漏了一格）。
+  List<FocusNode> _barOrder() => [
+    for (final n in _barAllNodes)
+      if (n.context != null) n,
+  ];
 
   /// 行区（最近播放/歌单/喜欢/最近添加）的焦点区：上下跨行和「末行↓→悬浮条、
   /// 首行↑→漫游」都在这一个 zone 里按行索引算，不交给几何搜索（侧栏浮在
@@ -92,6 +141,8 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     services.musicHome = this;
     AppLog.write('[fnmusic] home build rows-v1');
     MusicPlayer.instance.addListener(_bump);
+    InputMode.dpadTick.addListener(_onKeyActivity);
+    InputMode.pointerTick.addListener(_onPointerMove);
     _syncLrc();
     WidgetsBinding.instance.addPostFrameCallback((_) => _reload());
   }
@@ -99,11 +150,21 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   @override
   void dispose() {
     MusicPlayer.instance.removeListener(_bump);
+    InputMode.dpadTick.removeListener(_onKeyActivity);
+    InputMode.pointerTick.removeListener(_onPointerMove);
+    _barShowTimer?.cancel();
     if (identical(_services?.musicHome, this)) _services?.musicHome = null;
     _services = null;
     _nowPlaying.dispose();
     _scroll.dispose();
     _barPlayNode.dispose();
+    _barPrevNode.dispose();
+    _barNextNode.dispose();
+    _barCoverNode.dispose();
+    _barFavNode.dispose();
+    _barRepeatNode.dispose();
+    _barVolNode.dispose();
+    _barQueueNode.dispose();
     _roamNode.dispose();
     super.dispose();
   }
@@ -111,6 +172,48 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   void _bump() {
     _syncLrc();
     _nowPlaying.value++;
+  }
+
+  // ---- 悬浮条显隐：鼠标停在行区时让开，键盘操作时回来 ----
+  //
+  // 悬浮条贴底、盖在行区上面（用户要的「悬浮在最近添加上」）。鼠标在行区上
+  // 晃的时候它会让开（淡出），好让人看清被压住的卡片；鼠标移到条上或一碰
+  // 键盘（任何方向键）它立刻回来。鼠标划一下就走的（不到 450ms）不闪。
+
+  /// 指针在悬浮条自己的区域里（底边往上 18+88+留量）时不让开。
+  bool get _pointerOverBar {
+    if (!mounted) return false;
+    final y = InputMode.pointerY;
+    if (!y.isFinite) return false;
+    final h = MediaQuery.sizeOf(context).height;
+    return y >= h - 18 - 88 - 16;
+  }
+
+  void _onPointerMove() {
+    if (!mounted) return;
+    _barShowTimer?.cancel();
+    _barShowTimer = null;
+    final inRows = InputMode.pointerY > 100 && !_pointerOverBar && !_keyboardRecent;
+    if (!inRows) {
+      if (_barHidden) setState(() => _barHidden = false);
+      return;
+    }
+    _barShowTimer = Timer(_barHideDelay, () {
+      if (mounted &&
+          InputMode.pointerY > 100 &&
+          !_pointerOverBar &&
+          !_keyboardRecent &&
+          !_barHidden) {
+        setState(() => _barHidden = true);
+      }
+    });
+  }
+
+  void _onKeyActivity() {
+    if (!mounted) return;
+    _barShowTimer?.cancel();
+    _barShowTimer = null;
+    if (_barHidden) setState(() => _barHidden = false);
   }
 
   /// 当前曲换了就拉它的歌词给悬浮条用；同一首不重复请求。
@@ -278,6 +381,23 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     _revealNode(_barPlayNode, preferBottom: true);
   }
 
+  /// 悬浮条里左右移动：在可用按钮的顺序表里走到前/后一颗，到头不动。
+  void _moveInBar(int dir) {
+    final order = _barOrder();
+    if (order.isEmpty) return;
+    var cur = -1;
+    for (var i = 0; i < order.length; i++) {
+      if (order[i].hasFocus) {
+        cur = i;
+        break;
+      }
+    }
+    if (cur < 0) return;
+    final next = (cur + dir).clamp(0, order.length - 1);
+    if (next == cur) return;
+    order[next].requestFocus();
+  }
+
   /// 第一行按 ↑：焦点交给顶部「漫游」入口卡。
   ///
   /// 入口卡在列表**外面**（[Column] 顶部固定，不随数据行滚动），所以从
@@ -328,8 +448,33 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     final key = event.logicalKey;
     final up = key == LogicalKeyboardKey.arrowUp;
     final down = key == LogicalKeyboardKey.arrowDown;
+    final left = key == LogicalKeyboardKey.arrowLeft;
+    final right = key == LogicalKeyboardKey.arrowRight;
+
+    // 悬浮条里：左右在圆钮之间按视觉顺序走，↑ 回行区（回漫游卡或最近一行）。
+    var inBar = false;
+    for (final n in _barAllNodes) {
+      if (n.hasFocus) {
+        inBar = true;
+        break;
+      }
+    }
+    if (inBar) {
+      if (left || right) {
+        _moveInBar(left ? -1 : 1);
+        return KeyEventResult.handled;
+      }
+      // 悬浮条 ↑ 回「漫游」卡。↓ 不处理：音量钮展开了要留给它自己调音量
+      // （VolumeControl.onKey 先于这里被调）。
+      if (up) {
+        _focusRoam();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+
     if (!up && !down) return KeyEventResult.ignored;
-    if (_roamNode.hasFocus || _barPlayNode.hasFocus) return KeyEventResult.ignored;
+    if (_roamNode.hasFocus) return KeyEventResult.ignored;
 
     // 焦点必须在行区内才接管（别处的 Focus 气泡也会走到这里）。
     final primary = FocusManager.instance.primaryFocus;
@@ -465,24 +610,18 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
       rows.add(const SkeletonRow(cardWidth: _cardW, cardHeight: _cardW + 64));
     }
 
-    final emptyOrRows = rows.isEmpty
-        ? Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_busy) const CircularProgressIndicator(strokeWidth: 3) else Text(l10n.musicEmpty, style: Zt.body),
-                const SizedBox(height: 20),
-                TvButton(label: l10n.tryAgain, icon: Icons.refresh_rounded, onSelect: _reload),
-              ],
-            ),
-          )
-        : SingleChildScrollView(
-            controller: _scroll,
-            // 列表底部留出悬浮播放条的高度 + 呼吸空间（滚到最底时末行
-            // 不会被压住）。
-            padding: const EdgeInsets.only(bottom: 48 + _barReserve),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: rows),
-          );
+    // 空态（没数据或还在拉）：居中一块提示 + 重试按钮；有行时走下面的
+    // 「贴窗口底」布局。
+    final emptyState = Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_busy) const CircularProgressIndicator(strokeWidth: 3) else Text(l10n.musicEmpty, style: Zt.body),
+          const SizedBox(height: 20),
+          TvButton(label: l10n.tryAgain, icon: Icons.refresh_rounded, onSelect: _reload),
+        ],
+      ),
+    );
 
     return Focus(
       canRequestFocus: false,
@@ -500,16 +639,44 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
                     valueListenable: _nowPlaying,
                     builder: (context, _, _) => _entryRow(mosaic),
                   ),
-                  Expanded(child: emptyOrRows),
+                  // 数据行：放不下就滚；放得下（如 1080p 四行数据）时把行排到
+                  // 窗口底（末行贴底、悬浮条浮在它上面）。卡片显隐由 Focus 动画
+                  // 做（卡片本身在 Focus 下面，带 padding/对齐，外框量出来会比
+                  // 列表底多出几像素，所以末行留 14px 余量保证全在窗口内）。
+                  Expanded(
+                    child: rows.isEmpty
+                        ? emptyState
+                        : LayoutBuilder(
+                            builder: (context, box) => SingleChildScrollView(
+                              controller: _scroll,
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(minHeight: box.maxHeight),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisAlignment: MainAxisAlignment.end,
+                                  children: rows,
+                                ),
+                              ),
+                            ),
+                          ),
+                  ),
+                  const SizedBox(height: 12),
                 ],
               ),
             ),
-            // 悬浮播放条：贴底居中、盖在内容之上，滚到哪都在。
+            // 悬浮播放条：贴底居中、盖在内容之上，滚到哪都在。鼠标在行区上
+            // 停一会儿它会淡出让开，键盘一动立刻回来（见 _onPointerMove）。
             Positioned(
               left: 0,
               right: 0,
               bottom: 18,
-              child: Center(
+              child: IgnorePointer(
+                ignoring: _barHidden,
+                child: AnimatedOpacity(
+                  opacity: _barHidden ? 0 : 1,
+                  duration: const Duration(milliseconds: 160),
+                  curve: Curves.easeOut,
+                  child: Center(
                 child: ValueListenableBuilder<int>(
                   valueListenable: _nowPlaying,
                   builder: (context, _, _) {
@@ -535,19 +702,18 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
                         onQueue: () => _openQueue(player),
                         onSelect: song == null ? null : _openPlayer,
                         playFocusNode: _barPlayNode,
-                        onPlayKey: (event) {
-                          if (event is! KeyDownEvent) return KeyEventResult.ignored;
-                          if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
-                            // 悬浮条是整页在视口里最下面的一层；它上面唯一接得住
-                            // 的是「漫游」卡——再往上就是页顶。
-                            _focusRoam();
-                            return KeyEventResult.handled;
-                          }
-                          return KeyEventResult.ignored;
-                        },
+                        prevFocusNode: _barPrevNode,
+                        nextFocusNode: _barNextNode,
+                        coverFocusNode: _barCoverNode,
+                        favFocusNode: _barFavNode,
+                        repeatFocusNode: _barRepeatNode,
+                        volFocusNode: _barVolNode,
+                        queueFocusNode: _barQueueNode,
                       ),
                     );
                   },
+                ),
+              ),
                 ),
               ),
             ),
@@ -557,9 +723,8 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     );
   }
 
-  /// 悬浮条的宽度上限与底部预留：内容区会被它盖住，滚动列表必须让出这段。
+  /// 悬浮条的宽度上限（贴着窗口底边居中悬浮在内容之上）。
   static const _barMaxW = 1180.0;
-  static const _barReserve = 120.0;
 
   /// 悬浮条上的收藏：乐观更新后调服务端，失败回滚。
   Future<void> _toggleFavOf(FnMusicSong song) async {
@@ -588,124 +753,145 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
 
   static const _cardW = 140.0;
 
-  /// 入口行：四等分列，gap 16（对齐网页 grid-cols-4 gap-4 pt-3）。
+  /// 入口行：左边一张「漫游」大卡，右边三张（收藏 / 最近播放 / 最近添加）
+  /// 并排。
   ///
-  /// 位置：右上角悬停时钟胶囊占 top 12~52、右缘 164 宽。入口卡往下让到
-  /// [_entryTop]（时钟下面），所以右端只留普通右边距。
+  /// 用户要求「漫游那一行高度要增加一倍」：整行高度从 128 翻倍到 [_entryMaxH]
+  /// （256），漫游大卡和右边三张小卡都按这个高度铺满（宽度按 224:240 等比，
+  /// 但不超过各自分到的列宽；三张小卡是并排的，和原来一样四张横排，只是
+  /// 整排高了一倍）。入口行总高恒为 [_entryRowH]，列表起点不随窗口宽度漂。
+  ///
+  /// 位置照旧从 [_entryTop]（52）开始：右上角时钟胶囊占 top 12~52、右缘
+  /// 164 宽，入口行整体在时间下面。
   Widget _entryRow(List<String> mosaic) {
     final l10n = context.l10n;
     // 播放/暂停切换（_bump 推 _nowPlaying，整页 setState 不跟着走）也要让
     // 入口行重算：漫游封面墙只有 playing 时才滚。
     final playing = _nowPlaying.value >= 0 && MusicPlayer.instance.current != null && !MusicPlayer.instance.paused;
-    // 右上角时钟胶囊在 top 12~52、右缘 164 宽；入口卡从 [_entryTop] 开始
-    // 就在它下面，所以右端不用为它单独留 180 的空白，只留普通右边距。
     return Padding(
       padding: const EdgeInsets.only(top: _entryTop, right: 32),
       child: Padding(
         padding: const EdgeInsets.only(left: contentLeft),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: _entrySlot(
-                MusicEntryCard(
-                  title: l10n.musicRoam,
-                  icon: Icons.explore_rounded,
-                  variant: null,
-                  mosaicUrls: mosaic,
-                  mosaicHeaders: _api.coverHeaders(),
-                  playing: playing,
-                  focusNode: _roamNode,
-                  onKey: (event) {
-                    if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.arrowDown) {
-                      _focusRow(0);
-                      return KeyEventResult.handled;
-                    }
-                    return KeyEventResult.ignored;
-                  },
-                  onSelect: () => unawaited(_playRoam()),
-                ),
-              ),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: _entrySlot(
-                MusicEntryCard(
-                  title: l10n.musicFavorites,
-                  icon: Icons.favorite_rounded,
-                  variant: MusicCardVariant.favorites,
-                  onSelect: () => _openLibrary(FnMusicLibraryKind.favorites),
-                  onPlay: () => unawaited(_playFavorites()),
-                ),
-              ),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: _entrySlot(
-                MusicEntryCard(
-                  title: l10n.musicRecentPlayed,
-                  icon: Icons.schedule_rounded,
-                  variant: MusicCardVariant.recent,
-                  onSelect: () => _openLibrary(FnMusicLibraryKind.recent),
-                  onPlay: () => unawaited(_playRecent()),
-                ),
-              ),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: _entrySlot(
-                MusicEntryCard(
-                  title: l10n.musicRecentAlbums,
-                  icon: Icons.access_time_filled_rounded,
-                  variant: MusicCardVariant.recentlyAdded,
-                  onSelect: () => _openLibrary(FnMusicLibraryKind.albums),
-                  onPlay: () => unawaited(_playRecentlyAdded()),
-                ),
-              ),
-            ),
-          ],
+        child: SizedBox(
+          height: _entryMaxH,
+          child: LayoutBuilder(
+            builder: (context, box) {
+              // 四张横排等分列：gap 16，每列 (总宽 - 3×16) / 4。卡按列宽等比
+              // （224:240）算高，封顶 [_entryMaxH]（整行高度翻倍后的 256）；
+              // 列宽不够铺满高度时卡会矮一截、贴顶（保持比例，不拉变形）。
+              final colW = (box.maxWidth - _entryGap * 3) / 4;
+              final h = (colW * 240 / 224).clamp(120.0, _entryMaxH);
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: SizedBox(
+                      width: colW,
+                      height: _entryMaxH,
+                      child: Align(
+                        alignment: Alignment.topLeft,
+                        child: SizedBox(
+                          width: colW,
+                          height: h,
+                          child: MusicEntryCard(
+                            title: l10n.musicRoam,
+                            icon: Icons.explore_rounded,
+                            variant: null,
+                            mosaicUrls: mosaic,
+                            mosaicHeaders: _api.coverHeaders(),
+                            playing: playing,
+                            focusNode: _roamNode,
+                            onKey: (event) {
+                              if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.arrowDown) {
+                                _focusRow(0);
+                                return KeyEventResult.handled;
+                              }
+                              return KeyEventResult.ignored;
+                            },
+                            onSelect: () => unawaited(_playRoam()),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: _entryGap),
+                  Expanded(
+                    child: _entrySlot(
+                      colW: colW,
+                      cardH: h,
+                      card: MusicEntryCard(
+                        title: l10n.musicFavorites,
+                        icon: Icons.favorite_rounded,
+                        variant: MusicCardVariant.favorites,
+                        onSelect: () => _openLibrary(FnMusicLibraryKind.favorites),
+                        onPlay: () => unawaited(_playFavorites()),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: _entryGap),
+                  Expanded(
+                    child: _entrySlot(
+                      colW: colW,
+                      cardH: h,
+                      card: MusicEntryCard(
+                        title: l10n.musicRecentPlayed,
+                        icon: Icons.schedule_rounded,
+                        variant: MusicCardVariant.recent,
+                        onSelect: () => _openLibrary(FnMusicLibraryKind.recent),
+                        onPlay: () => unawaited(_playRecent()),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: _entryGap),
+                  Expanded(
+                    child: _entrySlot(
+                      colW: colW,
+                      cardH: h,
+                      card: MusicEntryCard(
+                        title: l10n.musicRecentAlbums,
+                        icon: Icons.access_time_filled_rounded,
+                        variant: MusicCardVariant.recentlyAdded,
+                        onSelect: () => _openLibrary(FnMusicLibraryKind.albums),
+                        onPlay: () => unawaited(_playRecentlyAdded()),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
         ),
       ),
     );
   }
 
-  /// 入口行顶边与高度上限：整页从上往下要在 1080 内完整露出「最近添加」那
-  /// 一行（末行底边要 < 悬浮条顶 974），所以入口行不再按列宽铺满 240 高，
-  /// 压到 128（网页 240 是浏览器滚动页的尺寸，TV 首页一屏放不下）。顶边
-  /// 52 = 右上角时钟胶囊（top 12 高 40 → 底 52、右缘 164 宽）正下方，
-  /// 整排入口卡都在时间下面、不压住时间。
+  /// 一键入口卡的外框：整列宽 × 整行高，卡本身按等比算出的高度贴顶。
+  Widget _entrySlot({required double colW, required double cardH, required Widget card}) => SizedBox(
+    width: colW,
+    height: _entryMaxH,
+    child: Align(
+      alignment: Alignment.topLeft,
+      child: SizedBox(width: colW, height: cardH, child: card),
+    ),
+  );
+
+  /// 入口行顶边：右上角时钟胶囊（top 12 高 40 → 底 52）正下方，整排入口
+  /// 都在时间下面、不压住时间。
   static const _entryTop = 52.0;
 
-  static const _entryMaxH = 128.0;
+  /// 入口卡之间的横向间距。
+  static const _entryGap = 16.0;
 
-  /// 入口行（四张入口卡）总高：_entryTop + _entryMaxH = 180。
+  /// 入口行高度：原来 128，用户要求翻倍 → 256。
+  static const _entryMaxH = 256.0;
+
   static const _entryRowH = _entryTop + _entryMaxH;
-
-  /// 卡片按列宽等比（224:240），上限 [_entryMaxH]。
-  ///
-  /// 外层再套一层固定高 [_entryMaxH] 的 SizedBox：列宽够宽时每张卡都顶到
-  /// 上限（整排对齐），入口行总高恒为 [_entryRowH]，列表起点不随窗口宽度
-  /// 漂；卡本身仍按 [CrossAxisAlignment.start] 贴顶（窄窗时低于上限就留白
-  /// 在下面，不把卡拉变形）。
-  Widget _entrySlot(Widget card) => LayoutBuilder(
-    builder: (context, constraints) {
-      final w = constraints.maxWidth;
-      final h = (w * 240 / 224).clamp(120.0, _entryMaxH);
-      return SizedBox(
-        width: w,
-        height: _entryMaxH,
-        child: Align(
-          alignment: Alignment.topLeft,
-          child: SizedBox(width: w, height: h, child: card),
-        ),
-      );
-    },
-  );
 
   Widget _albumRow(String title, List<FnMusicAlbum> items, {GlobalKey? zoneKey}) => MediaRow(
     title: title,
     zoneKey: zoneKey,
-    height: _cardW + 58,
+    titleGap: 12,
+    height: _cardW + 56,
     itemCount: items.length,
     itemBuilder: (context, i) => Padding(
       padding: const EdgeInsets.only(top: 12),
@@ -723,7 +909,8 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   Widget _playlistRow(List<FnMusicPlaylist> items, {GlobalKey? zoneKey}) => MediaRow(
     title: context.l10n.musicPlaylists,
     zoneKey: zoneKey,
-    height: _cardW + 58,
+    titleGap: 12,
+    height: _cardW + 56,
     itemCount: items.length,
     itemBuilder: (context, i) => Padding(
       padding: const EdgeInsets.only(top: 12),
@@ -741,7 +928,8 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   Widget _trackRow(String title, List<FnMusicSong> items, {GlobalKey? zoneKey}) => MediaRow(
     title: title,
     zoneKey: zoneKey,
-    height: 96,
+    titleGap: 12,
+    height: 90,
     itemCount: items.length,
     itemBuilder: (context, i) => Padding(
       padding: const EdgeInsets.only(top: 12),
@@ -917,7 +1105,13 @@ class _NowPlayingBar extends StatefulWidget {
     required this.onQueue,
     required this.onSelect,
     this.playFocusNode,
-    this.onPlayKey,
+    this.coverFocusNode,
+    this.prevFocusNode,
+    this.nextFocusNode,
+    this.favFocusNode,
+    this.repeatFocusNode,
+    this.volFocusNode,
+    this.queueFocusNode,
   });
 
   /// 当前曲；队列为空时为 null（控制栏仍在，只是不可操作）。
@@ -927,6 +1121,17 @@ class _NowPlayingBar extends StatefulWidget {
 
   /// 当前曲的歌词时间轴（首页状态换歌时重新拉）；为空时歌词段留空。
   final List<LrcLine> lrcLines;
+
+  /// 封面块（封面+曲名歌手，点进播放页）的焦点节点。
+  final FocusNode? coverFocusNode;
+
+  /// 悬浮条上各圆钮的焦点节点（首页要做左右顺序导航，节点在首页持有）。
+  final FocusNode? prevFocusNode;
+  final FocusNode? nextFocusNode;
+  final FocusNode? favFocusNode;
+  final FocusNode? repeatFocusNode;
+  final FocusNode? volFocusNode;
+  final FocusNode? queueFocusNode;
 
   /// [lrcLines] 对应的曲目 id：和 [song] 对不上（刚换歌、歌词还在路上）时
   /// 不显示旧歌词，避免上一首的句子挂在新歌旁边。
@@ -945,9 +1150,8 @@ class _NowPlayingBar extends StatefulWidget {
   final VoidCallback onQueue;
   final VoidCallback? onSelect;
 
-  /// 播放/暂停圆钮的焦点节点与按键钩子（首页拿它们做上下贯通）。
+  /// 播放/暂停圆钮的焦点节点（首页拿它做上下贯通/左右顺序导航）。
   final FocusNode? playFocusNode;
-  final KeyEventResult Function(KeyEvent event)? onPlayKey;
 
   @override
   State<_NowPlayingBar> createState() => _NowPlayingBarState();
@@ -1006,15 +1210,14 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
               : primary
               ? Colors.white.withValues(alpha: 0.18)
               : Colors.white.withValues(alpha: 0.08),
+          // 选中态：纯白 3px 整圈框（和入口卡/影视首页 FocusFrame 的白框一致）。
           border: Border.all(
-            color: Colors.white.withValues(
-              alpha: !enabled
-                  ? 0.07
-                  : focused
-                  ? 0.55
-                  : 0.16,
-            ),
-            width: 1.2,
+            color: !enabled
+                ? Colors.white.withValues(alpha: 0.07)
+                : focused
+                ? Colors.white
+                : Colors.white.withValues(alpha: 0.16),
+            width: focused && enabled ? 3 : 1.2,
           ),
         ),
         child: Icon(
@@ -1080,6 +1283,7 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
                     icon: Icons.skip_previous_rounded,
                     onSelect: widget.onPrev,
                     enabled: hasSong && widget.onPrev != null,
+                    focusNode: widget.prevFocusNode,
                   ),
                   const SizedBox(width: 8),
                   _glassCircle(
@@ -1092,17 +1296,18 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
                     enabled: hasSong && widget.onToggle != null,
                     primary: true,
                     focusNode: widget.playFocusNode,
-                    onKey: widget.onPlayKey,
                   ),
                   const SizedBox(width: 8),
                   _glassCircle(
                     icon: Icons.skip_next_rounded,
                     onSelect: widget.onNext,
                     enabled: hasSong && widget.onNext != null,
+                    focusNode: widget.nextFocusNode,
                   ),
                   const SizedBox(width: 18),
                   // 封面 + 曲名歌手：整块可点，进播放页；没歌时留空位保持布局稳定。
                   TvFocusable(
+                    focusNode: widget.coverFocusNode,
                     onSelect: widget.onSelect,
                     builder: (context, focused) => AnimatedContainer(
                       duration: Zm.fast,
@@ -1110,6 +1315,11 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(16),
                         color: focused && hasSong ? Colors.white.withValues(alpha: 0.14) : Colors.transparent,
+                        // 选中态整圈纯白框（和圆钮、入口卡一套白框规则）。
+                        border: Border.all(
+                          color: focused && hasSong ? Colors.white : Colors.transparent,
+                          width: focused && hasSong ? 2.5 : 0,
+                        ),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -1183,17 +1393,33 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
                     onSelect: widget.onFavorite,
                     enabled: hasSong && widget.onFavorite != null,
                     color: song?.favorite == true ? const Color(0xFFFF5A76) : null,
+                    focusNode: widget.favFocusNode,
                   ),
                   const SizedBox(width: 8),
-                  _glassCircle(icon: repeatIcon, onSelect: widget.onCycleRepeat),
+                  _glassCircle(
+                    icon: repeatIcon,
+                    onSelect: widget.onCycleRepeat,
+                    focusNode: widget.repeatFocusNode,
+                  ),
                   const SizedBox(width: 8),
                   // 音量：与播放页同一个控件，尺寸收到 54 跟圆钮齐平；没歌时置灰。
-                  VolumeControl(player: player, size: 54, iconSize: 28, primary: true, enabled: hasSong),
+                  // 展开的滑块向上弹（底在钮上面 10px），要高过整条控制栏，
+                  // 不能被这条条按住的 ClipRRect 裁掉——VolumeControl 自己用
+                  // 覆盖层（Overlay）画，见 volume_control.dart。
+                  VolumeControl(
+                    player: player,
+                    size: 54,
+                    iconSize: 28,
+                    primary: true,
+                    enabled: hasSong,
+                    focusNode: widget.volFocusNode,
+                  ),
                   const SizedBox(width: 8),
                   _glassCircle(
                     icon: Icons.queue_music_rounded,
                     onSelect: hasSong ? widget.onQueue : null,
                     enabled: hasSong,
+                    focusNode: widget.queueFocusNode,
                   ),
                   const SizedBox(width: 16),
                 ],

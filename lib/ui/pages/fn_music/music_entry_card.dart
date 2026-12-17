@@ -59,6 +59,7 @@ class MusicEntryCard extends StatelessWidget {
   /// 可选按键钩子（首页在漫游卡上截 ArrowDown 把焦点交给首行）。
   final KeyEventResult Function(KeyEvent event)? onKey;
 
+
   @override
   Widget build(BuildContext context) {
     return TvFocusable(
@@ -130,13 +131,17 @@ class MusicEntryCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  // 选中态描边：与首页其它卡片的聚焦反馈一致。
+                  // 选中态描边：整圈纯白 3px（和影视首页 FocusFrame 的白框一致）。
+                  // 原来 0.85 透明度的 2px 细边贴在亮色封面墙上几乎看不出来。
                   AnimatedContainer(
                     duration: Zm.fast,
                     curve: Zm.curve,
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.white.withValues(alpha: focused ? 0.85 : 0), width: 2),
+                      border: Border.all(color: Colors.white.withValues(alpha: focused ? 1 : 0), width: 3),
+                      boxShadow: focused
+                          ? [BoxShadow(color: Colors.white.withValues(alpha: 0.28), blurRadius: 18, spreadRadius: 1)]
+                          : const [],
                     ),
                   ),
                 ],

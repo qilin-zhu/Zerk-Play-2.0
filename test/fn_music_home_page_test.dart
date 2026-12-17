@@ -404,7 +404,7 @@ void main() {
     await _drain(tester);
   });
 
-  testWidgets('首页入口卡位置在时钟胶囊下面，1080p 末行完整露出（悬浮条上方）', (tester) async {
+  testWidgets('首页入口卡位置在时钟胶囊下面，1080p 漫游行高度翻倍、末行贴窗口底', (tester) async {
     final backend = FakeBackend(_lrc);
     final services = await _services(backend);
     await _pumpApp(tester, services, const FnMusicHomePage());
@@ -445,12 +445,18 @@ void main() {
     expect(top, greaterThanOrEqualTo(corner.bottom), reason: '入口卡整排整体在时钟下面');
     if (cornerFound) expect(cornerOverlap, 0, reason: '入口卡不能和右上角时钟胶囊重叠（$corner）');
 
-    // 最后一行（最近添加）底边要在底部悬浮条上面（条顶 1080 - 18 - 88 = 974）。
+    // 最后一行（最近添加）直接顶到窗口底部（用户要求末行可以排到窗口底，
+    // 悬浮条悬浮在它上面；1080p 下四行数据装不满一屏，末行底边 ≈ 1080）。
     // 假后端的专辑叫「最近专辑一」；取它那张卡的 Focus 框作为末行底边。
     final lastChip = find.text('最近专辑一');
     expect(lastChip, findsWidgets);
     final rowBottom = tester.getRect(find.ancestor(of: lastChip.first, matching: find.byType(Focus)).first).bottom;
-    expect(rowBottom, lessThanOrEqualTo(974), reason: '1080p 下不滚动就能完整露出末行，不能被悬浮条压住');
+    expect(rowBottom, lessThanOrEqualTo(1080), reason: '末行不能滚出窗口（1080 是窗口底边）');
+    expect(rowBottom, greaterThan(974), reason: '末行顶到窗口底、在悬浮条区域里（悬浮条悬浮其上）');
+    // 入口行高度翻倍：漫游卡/入口卡都比原来 128 高出一倍（256 上限，四卡
+    // 横排时按列宽等比算出来会略矮于上限，但明显 > 190）。
+    final entryCard = cards.evaluate().map((e) => (e.renderObject as RenderBox).size.height).reduce((a, b) => a > b ? a : b);
+    expect(entryCard, greaterThan(190), reason: '入口行（漫游）高度要翻倍（原来 128）');
     // 数据行在入口行下面：末行的卡片底边在入口卡底边之下，且首行卡片也在。
     expect(rowBottom, greaterThan(entryBottom), reason: '数据行应排在入口行下面');
     // 假后端最近播放行的歌名「我不难过」也应在同一屏内（不是被入口行盖住/滚出去）。
@@ -517,6 +523,87 @@ void main() {
     await tester.pumpAndSettle();
     expect(popupNumber, findsNothing, reason: '焦点离开音量钮 3 秒无操作应自动收起');
     await tester.pumpAndSettle();
+    await _drain(tester);
+  });
+
+  testWidgets('首页悬浮条：←→ 选中收藏/循环/音量/队列，选中项带白框；音量弹层画在 Overlay 上不被裁', (tester) async {
+    final backend = FakeBackend(_lrc);
+    final services = await _services(backend);
+    final api = services.music!;
+    MusicPlayer.instance.debugSeedQueue([songOf(1)], api: api);
+    await _pumpApp(tester, services, const FnMusicHomePage());
+    await tester.pumpAndSettle();
+
+    // 焦点进悬浮条播放钮（从任意一个 Focus 节点直接 request）
+    FocusNode? playNode;
+    for (final e in find.byType(Focus).evaluate()) {
+      final w = e.widget as Focus;
+      if (w.focusNode?.debugLabel == 'fnmusic-bar-play') playNode = w.focusNode;
+    }
+    expect(playNode, isNotNull, reason: '悬浮条播放钮应有 debugLabel fnmusic-bar-play');
+    playNode!.requestFocus();
+    await tester.pumpAndSettle();
+
+    // 一路向左：下一首 → 播放（←）→ 上一首；一路向右：封面 → 收藏 → 循环 → 音量 → 队列。
+    Future<String?> label() async => FocusManager.instance.primaryFocus?.debugLabel;
+    final seen = <String>[];
+    for (var i = 0; i < 12; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      final l = await label();
+      seen.add(l ?? '');
+    }
+    // 从播放钮右行：应依次经过 下一首、封面、收藏、循环、音量、队列
+    expect(seen, contains('fnmusic-bar-next'));
+    expect(seen, contains('fnmusic-bar-cover'));
+    expect(seen, contains('fnmusic-bar-favorite'));
+    expect(seen, contains('fnmusic-bar-repeat'));
+    expect(seen, contains('fnmusic-bar-volume'));
+    expect(seen, contains('fnmusic-bar-queue'));
+
+    // 向左按能回到收藏/循环/音量/队列并停在其中一颗上（用户要求「向左按
+    // 要能选中收藏/循环模式/音量/列表等按钮」）。
+    // 焦点挪到收藏钮上，选中它 -> 出现白色 3px 整圈边框。
+    FocusNode? favNode;
+    for (final e in find.byType(Focus).evaluate()) {
+      final w = e.widget as Focus;
+      if (w.focusNode?.debugLabel == 'fnmusic-bar-favorite') favNode = w.focusNode;
+    }
+    expect(favNode, isNotNull);
+    favNode!.requestFocus();
+    await tester.pumpAndSettle();
+    final focusedCircle = tester.widget<AnimatedContainer>(
+      find.ancestor(of: find.byIcon(Icons.favorite_border_rounded), matching: find.byType(AnimatedContainer)).first,
+    );
+    final d = focusedCircle.decoration as BoxDecoration;
+    expect(d.border, isNotNull);
+    expect((d.border! as Border).top.color, Colors.white, reason: '选中按钮应带纯白描边');
+    expect((d.border! as Border).top.width, greaterThanOrEqualTo(3.0), reason: '白框宽度 3px 起');
+
+    // 音量钮按确认展开：弹层数字出现在 Overlay 里，而不是被条里的 ClipRRect 裁掉。
+    FocusNode? volNode;
+    for (final e in find.byType(Focus).evaluate()) {
+      final w = e.widget as Focus;
+      if (w.focusNode?.debugLabel == 'fnmusic-bar-volume') volNode = w.focusNode;
+    }
+    expect(volNode, isNotNull);
+    volNode!.requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    final popupNumber = find.byWidgetPredicate(
+      (w) => w is Text && RegExp(r'^\d+$').hasMatch(w.data ?? '') && w.style?.fontSize == 14,
+    );
+    expect(popupNumber, findsOneWidget, reason: '音量弹层应展开');
+    // 弹层不在 ClipRRect(999) 里面：它应挂在 Overlay 里（没有作为裁剪祖先的
+    // ClipRRect 包着）。
+    var clipped = false;
+    for (final anc in find.ancestor(of: popupNumber, matching: find.byType(ClipRRect)).evaluate()) {
+      final r = tester.getRect(find.byElementPredicate((e) => e == anc));
+      final p = tester.getRect(popupNumber);
+      if (!r.contains(p.topLeft)) clipped = true;
+    }
+    expect(clipped, isFalse, reason: '音量弹层不能被悬浮条的 ClipRRect 裁掉');
     await _drain(tester);
   });
 
