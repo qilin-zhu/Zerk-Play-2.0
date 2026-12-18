@@ -12,6 +12,7 @@ library;
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -467,7 +468,7 @@ void main() {
     await _drain(tester);
   });
 
-  testWidgets('音量条：展开后 3 秒无操作自动收起，焦点在钮上不收，离开后倒计时收起', (tester) async {
+  testWidgets('音量条：确认键展开横向滑块、←→ 调音量、再确认收起（不静音），3 秒无操作自动收起', (tester) async {
     final backend = FakeBackend(_lrc);
     final services = await _services(backend);
     final api = services.music!;
@@ -475,7 +476,7 @@ void main() {
     await _pumpApp(tester, services, const FnMusicPlayerPage());
     await tester.pumpAndSettle();
 
-    // 音量弹层：BackdropFilter + 0~100 的数字（fontSize 14）。
+    // 音量弹层：0~100 的数字（fontSize 14）。
     final popupNumber = find.byWidgetPredicate(
       (w) => w is Text && RegExp(r'^\d+$').hasMatch(w.data ?? '') && w.style?.fontSize == 14,
     );
@@ -504,17 +505,54 @@ void main() {
     await tester.pumpAndSettle();
     expect(FocusManager.instance.primaryFocus, volNode);
 
+    final player = MusicPlayer.instance;
+    final v0 = player.volume;
+    expect(player.muted, isFalse);
+
     // 确认键展开滑块（弹层里出现 0~100 的数字）。
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(popupNumber, findsOneWidget, reason: '音量弹层应已展开');
+    expect(player.muted, isFalse, reason: '展开滑块不该顺带切静音');
+
+    // 数字不能带下划线（Overlay 里没有 Material 祖先，缺省样式会画黄色下划线）。
+    final numText = tester.widget<Text>(popupNumber);
+    expect(numText.style?.decoration, TextDecoration.none, reason: '音量数字不能有黄色下划线');
+
+    // 横条：轨道区域宽 > 高。
+    final track = tester.getRect(popupNumber);
+    final popupRect = tester.getRect(
+      find.ancestor(of: popupNumber, matching: find.byType(Container)).first,
+    );
+    expect(popupRect.width, greaterThan(popupRect.height), reason: '音量条应是横向的（宽 > 高）');
+    expect(track.height, lessThan(40));
+
+    // 展开时 ←/→ 调音量（每步 5%），焦点仍在音量钮上，焦点不会跑到别的按钮。
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(player.volume, closeTo((v0 + 0.05).clamp(0, 1), 1e-6), reason: '→ 应加 5% 音量');
+    expect(FocusManager.instance.primaryFocus, volNode, reason: '←→ 调音量时焦点应留在音量钮上');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(player.volume, closeTo(v0, 1e-6), reason: '← 应减 5% 音量');
+    expect(player.muted, isFalse, reason: '调音量不该切静音');
 
     // 焦点还在音量钮上：超过 3 秒也**不该**收（正在操作/焦点在按钮）。
     await tester.pump(const Duration(milliseconds: 3500));
     expect(popupNumber, findsOneWidget, reason: '焦点仍在音量按钮时不该自动收起');
 
-    // 焦点离开（→ 去别的控制按钮）：3 秒内不该收，到 3 秒应自动收起。
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    // 再按一次确认：收起滑块，不静音。
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(popupNumber, findsNothing, reason: '再按确认键应收起音量弹层');
+    expect(player.muted, isFalse, reason: '按音量按钮不再切静音');
+    expect(player.volume, closeTo(v0, 1e-6), reason: '收起不该改音量');
+
+    // 重新展开，焦点移走（↓ 去别的控制钮）：3 秒内不该收，到 3 秒应自动收起。
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(popupNumber, findsOneWidget);
+    FocusManager.instance.primaryFocus?.nextFocus();
     await tester.pumpAndSettle();
     expect(volNode.hasFocus, isFalse);
     await tester.pump(const Duration(milliseconds: 2600));
@@ -526,7 +564,49 @@ void main() {
     await _drain(tester);
   });
 
-  testWidgets('首页悬浮条：←→ 选中收藏/循环/音量/队列，选中项带白框；音量弹层画在 Overlay 上不被裁', (tester) async {
+  testWidgets('音量弹层紧贴音量钮正上方（横条居中于钮）', (tester) async {
+    final backend = FakeBackend(_lrc);
+    final services = await _services(backend);
+    final api = services.music!;
+    MusicPlayer.instance.debugSeedQueue([songOf(1)], api: api);
+    await _pumpApp(tester, services, const FnMusicPlayerPage());
+    await tester.pumpAndSettle();
+
+    final volIcon = find.byWidgetPredicate(
+      (w) =>
+          w is Icon &&
+          (w.icon == Icons.volume_up_rounded ||
+              w.icon == Icons.volume_down_rounded ||
+              w.icon == Icons.volume_off_rounded),
+    );
+    FocusNode? volNode;
+    for (var n = Focus.of(tester.element(volIcon.first)); ; n = n.parent!) {
+      if (n.debugLabel == 'volume-control') {
+        volNode = n;
+        break;
+      }
+      if (n.parent == null) break;
+    }
+    volNode!.requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+
+    final popupNumber = find.byWidgetPredicate(
+      (w) => w is Text && RegExp(r'^\d+$').hasMatch(w.data ?? '') && w.style?.fontSize == 14,
+    );
+    expect(popupNumber, findsOneWidget);
+    final popupRect = tester.getRect(
+      find.ancestor(of: popupNumber, matching: find.byType(Container)).first,
+    );
+    final btn = volNode.rect;
+    // 播放页这颗在下部控制行，弹层朝下：顶边紧挨钮底（8px 间隙），水平居中。
+    expect(popupRect.top - btn.bottom, inInclusiveRange(0, 16), reason: '音量弹层要紧挨着音量钮（不飘远）');
+    expect((popupRect.center.dx - btn.center.dx).abs(), lessThan(4), reason: '弹层应与音量钮水平居中对齐');
+    await _drain(tester);
+  });
+
+  testWidgets('首页悬浮条：←→ 选中收藏/循环/音量/队列（圆钮取消 3px 白框）；音量弹层画在 Overlay 上不被裁', (tester) async {
     final backend = FakeBackend(_lrc);
     final services = await _services(backend);
     final api = services.music!;
@@ -563,7 +643,8 @@ void main() {
 
     // 向左按能回到收藏/循环/音量/队列并停在其中一颗上（用户要求「向左按
     // 要能选中收藏/循环模式/音量/列表等按钮」）。
-    // 焦点挪到收藏钮上，选中它 -> 出现白色 3px 整圈边框。
+    // 焦点挪到收藏钮上：用户要求取消悬浮条圆钮的「带框白条」——选中态恢复
+    // 半透明白细边（0.55 / 1.2px），不再是 3px 纯白粗框。
     FocusNode? favNode;
     for (final e in find.byType(Focus).evaluate()) {
       final w = e.widget as Focus;
@@ -577,8 +658,9 @@ void main() {
     );
     final d = focusedCircle.decoration as BoxDecoration;
     expect(d.border, isNotNull);
-    expect((d.border! as Border).top.color, Colors.white, reason: '选中按钮应带纯白描边');
-    expect((d.border! as Border).top.width, greaterThanOrEqualTo(3.0), reason: '白框宽度 3px 起');
+    final borderTop = (d.border! as Border).top;
+    expect(borderTop.width, lessThan(2.0), reason: '悬浮条圆钮取消 3px 白框，恢复细边');
+    expect(borderTop.color.a, lessThan(0.9), reason: '选中边是半透明白，不是纯白粗框');
 
     // 音量钮按确认展开：弹层数字出现在 Overlay 里，而不是被条里的 ClipRRect 裁掉。
     FocusNode? volNode;
@@ -604,6 +686,116 @@ void main() {
       if (!r.contains(p.topLeft)) clipped = true;
     }
     expect(clipped, isFalse, reason: '音量弹层不能被悬浮条的 ClipRRect 裁掉');
+    await _drain(tester);
+  });
+
+  testWidgets('首页悬浮控制条始终显示：等 1 秒、鼠标在行区晃动也不隐藏', (tester) async {
+    final backend = FakeBackend(_lrc);
+    final services = await _services(backend);
+    final api = services.music!;
+    MusicPlayer.instance.debugSeedQueue([songOf(1)], api: api);
+    await _pumpApp(tester, services, const FnMusicHomePage());
+    await tester.pumpAndSettle();
+
+    // 悬浮条在画面里（播放钮/上一首/队列圆钮都在）。
+    final playIcon = find.byIcon(Icons.play_arrow_rounded);
+    expect(playIcon, findsWidgets);
+    final bar = find.byWidgetPredicate((w) => w.runtimeType.toString() == '_NowPlayingBar');
+    expect(bar, findsOneWidget);
+
+    // 之前鼠标停在行区 450ms 后会被 AnimatedOpacity 淡出成 0；现在没有这层。
+    expect(
+      find.ancestor(of: bar, matching: find.byType(AnimatedOpacity)).evaluate().where((e) {
+        final w = e.widget as AnimatedOpacity;
+        return w.opacity <= 0.5;
+      }),
+      isEmpty,
+      reason: '悬浮控制条不该再被 AnimatedOpacity 藏掉',
+    );
+    expect(find.ancestor(of: bar, matching: find.byType(IgnorePointer)).evaluate().where((e) {
+      return (e.widget as IgnorePointer).ignoring;
+    }), isEmpty, reason: '悬浮控制条不该被 IgnorePointer 屏蔽');
+
+    // 用鼠标在行区上晃一下并停留 1.5 秒：悬浮条仍在。
+    final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await gesture.addPointer(location: const Offset(600, 520));
+    await gesture.moveTo(const Offset(640, 560));
+    await tester.pump(const Duration(milliseconds: 600));
+    await gesture.moveTo(const Offset(680, 600));
+    await tester.pump(const Duration(milliseconds: 1500));
+    await tester.pumpAndSettle();
+    expect(bar, findsOneWidget);
+    expect(tester.getRect(bar).bottom, greaterThan(700), reason: '悬浮条仍然贴在窗口底部显示');
+    await gesture.removePointer();
+    await _drain(tester);
+  });
+
+  testWidgets('漫游卡：没有中间导航图标；音乐没播放时封面墙后台也在动', (tester) async {
+    final backend = FakeBackend(_lrc);
+    final services = await _services(backend);
+    // 特意**不**起播：原来漫游封面墙只在 playing 时才滚。
+    MusicPlayer.instance.clear();
+    await _pumpApp(tester, services, const FnMusicHomePage());
+    await tester.pumpAndSettle();
+
+    final roam = find.byWidgetPredicate((w) => w.runtimeType.toString() == 'MusicEntryCard').first;
+    expect(roam, findsOneWidget);
+    // 漫游卡里不再有中间的 explore 导航图标。
+    expect(
+      find.descendant(of: roam, matching: find.byIcon(Icons.explore_rounded)),
+      findsNothing,
+      reason: '漫游卡要取消中间的导航图标',
+    );
+    // 其余三张入口卡的图标照旧在。
+    expect(find.byIcon(Icons.favorite_rounded), findsWidgets);
+
+    // 封面墙的 Ticker 在没播放时就已激活（背景不管放不放歌都要动）。
+    final mosaic = find.byWidgetPredicate((w) => w.runtimeType.toString() == '_RoamMosaic');
+    expect(mosaic, findsOneWidget);
+    // 没播放时封面墙也在动：_RoamMosaic 的 Ticker 一建好就启动（原逻辑只在
+    // playing 时才 start，没放歌时完全静止）。测试环境跑在 AutomatedTest 下，
+    // 第一帧 _onTick 会主动停表（否则 pumpAndSettle 永远等不到静止），所以
+    // 断言「启动过」这个标志。
+    final state = tester.state(mosaic) as dynamic;
+    expect(state.roamTickerStarted as bool, isTrue, reason: '没播放歌时漫游封面墙的 Ticker 也要启动');
+    await _drain(tester);
+  });
+
+  testWidgets('歌单/最近添加的方形封面卡：选中时出现细白框（2px）', (tester) async {
+    final backend = FakeBackend(_lrc);
+    final services = await _services(backend);
+    await _pumpApp(tester, services, const FnMusicHomePage());
+    await tester.pumpAndSettle();
+
+    // 找方形封面卡（歌单「每日推荐」/ 最近添加「最近专辑一」）。
+    final cardTitle = find.text('每日推荐');
+    expect(cardTitle, findsWidgets);
+    // 让这张卡聚焦（往祖先 Focus 上 requestFocus）。
+    FocusNode? node;
+    for (var n = Focus.of(tester.element(cardTitle.first)); ; n = n.parent!) {
+      if (n.context != null && n.rect.width > 50) {
+        node = n;
+        break;
+      }
+      if (n.parent == null) break;
+    }
+    node!.requestFocus();
+    await tester.pumpAndSettle();
+
+    // 卡片封面顶部那层 foregroundDecoration 细白框。
+    final decorated = tester.widgetList<DecoratedBox>(
+      find.byWidgetPredicate((w) => w is DecoratedBox && w.position == DecorationPosition.foreground),
+    );
+    final focusedBorder = decorated
+        .map((d) => d.decoration)
+        .whereType<BoxDecoration>()
+        .map((d) => d.border)
+        .whereType<Border>()
+        .where((b) => b.top.color == Colors.white)
+        .toList();
+    expect(focusedBorder, isNotEmpty, reason: '选中的方形封面卡应带纯白描边');
+    expect(focusedBorder.first.top.width, lessThanOrEqualTo(2.5), reason: '封面白框要比较细（约 2px）');
+    expect(focusedBorder.first.top.width, greaterThanOrEqualTo(1.5));
     await _drain(tester);
   });
 

@@ -458,11 +458,7 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           color: focused ? Colors.white.withValues(alpha: 0.18) : Colors.white.withValues(alpha: 0.06),
-          // 选中态：纯白 3px 整圈框（和首页卡片/悬浮条圆钮同一套白框规则）。
-          border: Border.all(
-            color: focused ? Colors.white : Colors.white.withValues(alpha: 0.16),
-            width: focused ? 3 : 1.2,
-          ),
+          border: Border.all(color: Colors.white.withValues(alpha: focused ? 0.5 : 0.16), width: 1.2),
         ),
         child: Icon(icon, size: 26, color: color ?? (focused ? Colors.white : Colors.white70)),
       ),
@@ -532,11 +528,7 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             color: Colors.white.withValues(alpha: focused ? 0.16 : 0.10),
-            // 选中态：纯白 3px 整圈框（大圆钮同样走白框，不改成实心白圆）。
-            border: Border.all(
-              color: focused ? Colors.white : Colors.white.withValues(alpha: 0.16),
-              width: focused ? 3 : 1.2,
-            ),
+            border: Border.all(color: Colors.white.withValues(alpha: focused ? 0.42 : 0.16), width: 1.2),
             boxShadow: focused
                 ? [BoxShadow(color: Colors.white.withValues(alpha: 0.10), blurRadius: 20, offset: const Offset(0, 4))]
                 : const [BoxShadow(color: Color(0x33000000), blurRadius: 20, offset: Offset(0, 8))],
@@ -554,7 +546,7 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
         onSelect: player.hasNext ? () => unawaited(MusicPlayer.instance.next()) : () {},
       ),
       const SizedBox(width: 26),
-      // 音量：点一下弹出竖向滑块并静音/恢复切换（见 VolumeControl）。
+      // 音量：确定键弹出/收起横向滑块，展开时 ←/→ 调音量（见 VolumeControl）。
       // dropUp：这颗钮在底部控制行，滑块往下弹（往上是播放键/进度条）。
       VolumeControl(player: player, dropUp: true),
     ]);

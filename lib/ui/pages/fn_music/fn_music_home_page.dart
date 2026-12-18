@@ -10,7 +10,6 @@ import '../../../core/log/app_log.dart';
 import '../../../l10n/l10n.dart';
 import '../../../playback/music/music_player.dart';
 import '../../../services/fnmusic/fn_music_api.dart';
-import '../../core/input_mode.dart';
 import '../../core/navigation.dart';
 import '../../focus/focus_zone.dart';
 import '../../focus/tv_focusable.dart';
@@ -85,22 +84,6 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   final _barVolNode = FocusNode(debugLabel: 'fnmusic-bar-volume');
   final _barQueueNode = FocusNode(debugLabel: 'fnmusic-bar-queue');
 
-  /// 悬浮条是否让开（鼠标在行区上、且不是键盘操作时置位）。
-  bool _barHidden = false;
-  Timer? _barShowTimer;
-
-  /// 鼠标在行区上停留多久才让开（转瞬划过不闪）。
-  static const Duration _barHideDelay = Duration(milliseconds: 450);
-
-  /// 最近一次键盘活动是否比鼠标活动新。
-  bool get _keyboardRecent {
-    final k = InputMode.lastKeyAt;
-    if (k == null) return false;
-    final p = InputMode.pointerMovedAt;
-    if (p != null && p.isAfter(k)) return false;
-    return DateTime.now().difference(k) < const Duration(seconds: 4);
-  }
-
   List<FocusNode> get _barAllNodes => [
     _barPrevNode,
     _barPlayNode,
@@ -141,8 +124,6 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     services.musicHome = this;
     AppLog.write('[fnmusic] home build rows-v1');
     MusicPlayer.instance.addListener(_bump);
-    InputMode.dpadTick.addListener(_onKeyActivity);
-    InputMode.pointerTick.addListener(_onPointerMove);
     _syncLrc();
     WidgetsBinding.instance.addPostFrameCallback((_) => _reload());
   }
@@ -150,9 +131,6 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   @override
   void dispose() {
     MusicPlayer.instance.removeListener(_bump);
-    InputMode.dpadTick.removeListener(_onKeyActivity);
-    InputMode.pointerTick.removeListener(_onPointerMove);
-    _barShowTimer?.cancel();
     if (identical(_services?.musicHome, this)) _services?.musicHome = null;
     _services = null;
     _nowPlaying.dispose();
@@ -172,48 +150,6 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   void _bump() {
     _syncLrc();
     _nowPlaying.value++;
-  }
-
-  // ---- 悬浮条显隐：鼠标停在行区时让开，键盘操作时回来 ----
-  //
-  // 悬浮条贴底、盖在行区上面（用户要的「悬浮在最近添加上」）。鼠标在行区上
-  // 晃的时候它会让开（淡出），好让人看清被压住的卡片；鼠标移到条上或一碰
-  // 键盘（任何方向键）它立刻回来。鼠标划一下就走的（不到 450ms）不闪。
-
-  /// 指针在悬浮条自己的区域里（底边往上 18+88+留量）时不让开。
-  bool get _pointerOverBar {
-    if (!mounted) return false;
-    final y = InputMode.pointerY;
-    if (!y.isFinite) return false;
-    final h = MediaQuery.sizeOf(context).height;
-    return y >= h - 18 - 88 - 16;
-  }
-
-  void _onPointerMove() {
-    if (!mounted) return;
-    _barShowTimer?.cancel();
-    _barShowTimer = null;
-    final inRows = InputMode.pointerY > 100 && !_pointerOverBar && !_keyboardRecent;
-    if (!inRows) {
-      if (_barHidden) setState(() => _barHidden = false);
-      return;
-    }
-    _barShowTimer = Timer(_barHideDelay, () {
-      if (mounted &&
-          InputMode.pointerY > 100 &&
-          !_pointerOverBar &&
-          !_keyboardRecent &&
-          !_barHidden) {
-        setState(() => _barHidden = true);
-      }
-    });
-  }
-
-  void _onKeyActivity() {
-    if (!mounted) return;
-    _barShowTimer?.cancel();
-    _barShowTimer = null;
-    if (_barHidden) setState(() => _barHidden = false);
   }
 
   /// 当前曲换了就拉它的歌词给悬浮条用；同一首不重复请求。
@@ -664,19 +600,12 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
                 ],
               ),
             ),
-            // 悬浮播放条：贴底居中、盖在内容之上，滚到哪都在。鼠标在行区上
-            // 停一会儿它会淡出让开，键盘一动立刻回来（见 _onPointerMove）。
+            // 悬浮播放条：贴底居中、盖在内容之上，始终显示（不随鼠标/时间隐藏）。
             Positioned(
               left: 0,
               right: 0,
               bottom: 18,
-              child: IgnorePointer(
-                ignoring: _barHidden,
-                child: AnimatedOpacity(
-                  opacity: _barHidden ? 0 : 1,
-                  duration: const Duration(milliseconds: 160),
-                  curve: Curves.easeOut,
-                  child: Center(
+              child: Center(
                 child: ValueListenableBuilder<int>(
                   valueListenable: _nowPlaying,
                   builder: (context, _, _) {
@@ -712,8 +641,6 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
                       ),
                     );
                   },
-                ),
-              ),
                 ),
               ),
             ),
@@ -765,9 +692,6 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   /// 164 宽，入口行整体在时间下面。
   Widget _entryRow(List<String> mosaic) {
     final l10n = context.l10n;
-    // 播放/暂停切换（_bump 推 _nowPlaying，整页 setState 不跟着走）也要让
-    // 入口行重算：漫游封面墙只有 playing 时才滚。
-    final playing = _nowPlaying.value >= 0 && MusicPlayer.instance.current != null && !MusicPlayer.instance.paused;
     return Padding(
       padding: const EdgeInsets.only(top: _entryTop, right: 32),
       child: Padding(
@@ -799,7 +723,6 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
                             variant: null,
                             mosaicUrls: mosaic,
                             mosaicHeaders: _api.coverHeaders(),
-                            playing: playing,
                             focusNode: _roamNode,
                             onKey: (event) {
                               if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.arrowDown) {
@@ -979,17 +902,26 @@ class _SquareCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: SizedBox(
-                  width: w,
-                  height: w,
-                  child: coverUrl.isEmpty
-                      ? ColoredBox(
-                          color: Zc.surfaceHigh,
-                          child: Icon(icon ?? Icons.album_rounded, size: 52, color: Zc.textMuted),
-                        )
-                      : NetImage(url: Uri.parse(coverUrl), width: w, height: w, headers: headers),
+              // 封面选中细白框（2px）：用 foregroundDecoration 画在封面之上，
+              // 不占布局尺寸，行高/贴底位置都和没框时一样。
+              DecoratedBox(
+                position: DecorationPosition.foreground,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: focused ? Colors.white : Colors.transparent, width: 2),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: SizedBox(
+                    width: w,
+                    height: w,
+                    child: coverUrl.isEmpty
+                        ? ColoredBox(
+                            color: Zc.surfaceHigh,
+                            child: Icon(icon ?? Icons.album_rounded, size: 52, color: Zc.textMuted),
+                          )
+                        : NetImage(url: Uri.parse(coverUrl), width: w, height: w, headers: headers),
+                  ),
                 ),
               ),
               const SizedBox(height: 7),
@@ -1210,14 +1142,15 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
               : primary
               ? Colors.white.withValues(alpha: 0.18)
               : Colors.white.withValues(alpha: 0.08),
-          // 选中态：纯白 3px 整圈框（和入口卡/影视首页 FocusFrame 的白框一致）。
           border: Border.all(
-            color: !enabled
-                ? Colors.white.withValues(alpha: 0.07)
-                : focused
-                ? Colors.white
-                : Colors.white.withValues(alpha: 0.16),
-            width: focused && enabled ? 3 : 1.2,
+            color: Colors.white.withValues(
+              alpha: !enabled
+                  ? 0.07
+                  : focused
+                  ? 0.55
+                  : 0.16,
+            ),
+            width: 1.2,
           ),
         ),
         child: Icon(
@@ -1315,11 +1248,6 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(16),
                         color: focused && hasSong ? Colors.white.withValues(alpha: 0.14) : Colors.transparent,
-                        // 选中态整圈纯白框（和圆钮、入口卡一套白框规则）。
-                        border: Border.all(
-                          color: focused && hasSong ? Colors.white : Colors.transparent,
-                          width: focused && hasSong ? 2.5 : 0,
-                        ),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,

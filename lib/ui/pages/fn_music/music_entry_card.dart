@@ -50,7 +50,7 @@ class MusicEntryCard extends StatelessWidget {
   final List<String> mosaicUrls;
   final Map<String, String> mosaicHeaders;
 
-  /// 正在放歌时漫游封面墙滚动（网页版只在播放中才滚）。
+  /// 保留参数（旧逻辑：只在播放中才滚）。现在封面墙恒动，不再读它。
   final bool playing;
 
   /// 可选焦点节点（首页把它交给「第一行按 ↑ 回漫游 / 漫游按 ↓ 进行区」用）。
@@ -102,11 +102,14 @@ class MusicEntryCard extends StatelessWidget {
                       ),
                     ),
                   ),
-                  // 图标：网页版 `-translate-y-4`（上移 16px）居中。
-                  Align(
-                    alignment: const Alignment(0, -0.35),
-                    child: Icon(icon, size: 72, color: Colors.white.withValues(alpha: 0.5)),
-                  ),
+                  // 图标：网页版 `-translate-y-4`（上移 16px）居中。漫游卡
+                  // （variant == null）不要中间那枚导航图标（用户要求取消），
+                  // 只留流动的封面墙。
+                  if (variant != null)
+                    Align(
+                      alignment: const Alignment(0, -0.35),
+                      child: Icon(icon, size: 72, color: Colors.white.withValues(alpha: 0.5)),
+                    ),
                   Positioned(
                     left: 20,
                     bottom: 20,
@@ -207,6 +210,12 @@ class _RoamMosaicState extends State<_RoamMosaic> with SingleTickerProviderState
   late final Ticker _ticker;
   Duration _last = Duration.zero;
 
+  /// 测试用：封面墙的 Ticker 是否启动过（AutomatedTest 里它会立刻被 _onTick
+  /// 停表，但「启动过」本身就是「没播放也在滚」的判据）。
+  @visibleForTesting
+  bool get roamTickerStarted => _tickerStarted;
+  bool _tickerStarted = false;
+
   /// 0..1：一整轮（一份面板高度）滚完的进度。
   double _phase = 0;
   List<String> _tiles = const [];
@@ -250,18 +259,23 @@ class _RoamMosaicState extends State<_RoamMosaic> with SingleTickerProviderState
     super.initState();
     _prepare();
     _ticker = createTicker(_onTick);
-    if (widget.playing) _ticker.start();
+    // 不管音乐是否在播放，封面墙都要一直动（用户要求；之前的 playing 条件
+    // 让没放歌时它完全静止）。
+    _startTicker();
+  }
+
+  void _startTicker() {
+    _tickerStarted = true;
+    _ticker.start();
   }
 
   @override
   void didUpdateWidget(covariant _RoamMosaic oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!listEquals(oldWidget.urls, widget.urls)) _prepare();
-    if (widget.playing && !_ticker.isActive) {
+    if (!_ticker.isActive) {
       _last = Duration.zero;
-      _ticker.start();
-    } else if (!widget.playing && _ticker.isActive) {
-      _ticker.stop();
+      _startTicker();
     }
   }
 
