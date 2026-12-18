@@ -519,13 +519,19 @@ void main() {
     final numText = tester.widget<Text>(popupNumber);
     expect(numText.style?.decoration, TextDecoration.none, reason: '音量数字不能有黄色下划线');
 
-    // 横条：轨道区域宽 > 高。
-    final track = tester.getRect(popupNumber);
+    // 横条：胶囊高 = 旧竖条宽 52（不能再厚），数字挪到轨道右边、同一行。
     final popupRect = tester.getRect(
       find.ancestor(of: popupNumber, matching: find.byType(Container)).first,
     );
     expect(popupRect.width, greaterThan(popupRect.height), reason: '音量条应是横向的（宽 > 高）');
-    expect(track.height, lessThan(40));
+    expect(popupRect.height, closeTo(52, 0.5), reason: '整体高度应等于旧竖条的宽度 52，不能再厚');
+    final numRect = tester.getRect(popupNumber);
+    // 轨道命中区是 132×22 的 SizedBox（弹层的 Row 里，数字左边）。
+    final trackBox = tester.getRect(
+      find.descendant(of: find.ancestor(of: popupNumber, matching: find.byType(Row)).first, matching: find.byType(SizedBox)).first,
+    );
+    expect(numRect.left, greaterThanOrEqualTo(trackBox.right), reason: '数字应在音量条右边（同一行、轨道在左）');
+    expect((numRect.center.dy - trackBox.center.dy).abs(), lessThan(2), reason: '数字与轨道垂直居中对齐');
 
     // 展开时 ←/→ 调音量（每步 5%），焦点仍在音量钮上，焦点不会跑到别的按钮。
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
@@ -603,6 +609,50 @@ void main() {
     // 播放页这颗在下部控制行，弹层朝下：顶边紧挨钮底（8px 间隙），水平居中。
     expect(popupRect.top - btn.bottom, inInclusiveRange(0, 16), reason: '音量弹层要紧挨着音量钮（不飘远）');
     expect((popupRect.center.dx - btn.center.dx).abs(), lessThan(4), reason: '弹层应与音量钮水平居中对齐');
+    expect(popupRect.height, closeTo(52, 0.5), reason: '整体高度应等于旧竖条的宽度 52');
+    // 数字在轨道右边。
+    final numRect = tester.getRect(popupNumber);
+    final trackBox = tester.getRect(
+      find.descendant(of: find.ancestor(of: popupNumber, matching: find.byType(Row)).first, matching: find.byType(SizedBox)).first,
+    );
+    expect(numRect.left, greaterThanOrEqualTo(trackBox.right), reason: '数字应在音量条右边');
+    await _drain(tester);
+  });
+
+  testWidgets('播放页：鼠标移到/点击音量钮，弹层应展开（不能被点击又收起）', (tester) async {
+    final backend = FakeBackend(_lrc);
+    final services = await _services(backend);
+    final api = services.music!;
+    MusicPlayer.instance.debugSeedQueue([songOf(1)], api: api);
+    await _pumpApp(tester, services, const FnMusicPlayerPage());
+    await tester.pumpAndSettle();
+
+    final volIcon = find.byWidgetPredicate(
+      (w) =>
+          w is Icon &&
+          (w.icon == Icons.volume_up_rounded ||
+              w.icon == Icons.volume_down_rounded ||
+              w.icon == Icons.volume_off_rounded),
+    );
+    expect(volIcon, findsWidgets);
+    final popupNumber = find.byWidgetPredicate(
+      (w) => w is Text && RegExp(r'^\d+$').hasMatch(w.data ?? '') && w.style?.fontSize == 14,
+    );
+    expect(popupNumber, findsNothing);
+    final center = tester.getCenter(volIcon.first);
+
+    final g = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await g.addPointer(location: const Offset(5, 5));
+    await g.moveTo(center);
+    await tester.pumpAndSettle();
+    expect(popupNumber, findsOneWidget, reason: '鼠标移到音量钮上应展开弹层（2.10.69 的定位 bug 会什么都不出）');
+    await g.down(center);
+    await g.up();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(popupNumber, findsOneWidget, reason: '点击音量钮后弹层应保持展开（不能点一下就消失）');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(popupNumber, findsOneWidget, reason: '指针仍在钮上，弹层不该自己收起');
+    await g.removePointer();
     await _drain(tester);
   });
 
@@ -686,6 +736,14 @@ void main() {
       if (!r.contains(p.topLeft)) clipped = true;
     }
     expect(clipped, isFalse, reason: '音量弹层不能被悬浮条的 ClipRRect 裁掉');
+    // 弹层在钮的正上方 8px、水平居中于钮（2.10.69 截图里它跑到了钮旁边）。
+    final homePopupRect = tester.getRect(
+      find.ancestor(of: popupNumber, matching: find.byType(Container)).first,
+    );
+    final homeBtn = volNode.rect;
+    expect(homePopupRect.bottom, closeTo(homeBtn.top - 8, 1), reason: '弹层应在钮正上方 8px');
+    expect((homePopupRect.center.dx - homeBtn.center.dx).abs(), lessThan(1), reason: '弹层应水平居中于钮');
+    expect(homePopupRect.height, closeTo(52, 0.5), reason: '整体高度应等于旧竖条的宽度 52');
     await _drain(tester);
   });
 

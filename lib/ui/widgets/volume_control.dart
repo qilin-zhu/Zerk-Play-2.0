@@ -90,15 +90,16 @@ class _VolumeControlState extends State<VolumeControl> {
   OverlayEntry? _entry;
 
   /// 横向弹层的整体尺寸：外胶囊宽 [_popW] × 高 [_popH]。
-  /// 宽度 = 左 padding 16 + 轨道 132 + 右 padding 16（数值和轨道在上下两行）。
+  /// 一行：左 padding 16 + 轨道 132 + 间距 8 + 数值 30 + 右 padding 16；
+  /// 高度 = 旧竖向滑块的宽度 52（用户要求「整体高度和之前打竖的音量条宽
+  /// 度一样」），比之前的 64 更薄。
   static const double _trackW = 132.0;
   static const double _trackH = 6.0;
   static const double _padH = 16.0;
-  static const double _padV = 14.0;
-  static const double _labelH = 20.0;
-  static const double _rowGap = 10.0;
-  static const double _popW = _padH * 2 + _trackW;
-  static const double _popH = _padV * 2 + _labelH + _rowGap + _trackH;
+  static const double _labelW = 30.0;
+  static const double _gap = 8.0;
+  static const double _popW = _padH * 2 + _trackW + _gap + _labelW + 4;
+  static const double _popH = 52.0;
 
   @override
   void dispose() {
@@ -203,6 +204,9 @@ class _VolumeControlState extends State<VolumeControl> {
     _entry = OverlayEntry(builder: _buildEntry);
     overlay.insert(_entry!);
     _schedulePopFollow();
+    // 插进去时 _buildEntry 可能还没被调用（下一帧才 build）：再排一帧兜底，
+    // 等它真挂到树上后把 _popPos 算出来。
+    WidgetsBinding.instance.addPostFrameCallback((_) => _schedulePopFollow());
   }
 
   void _removeEntry() {
@@ -236,7 +240,13 @@ class _VolumeControlState extends State<VolumeControl> {
       if (!mounted || _entry == null) return;
       final r = _anchorRect();
       if (r == null || !r.isFinite) return;
-      if (_popAnchor == r) return;
+      // 锚点矩形没变就不重算；但第一次（_popPos 还是 null）或者锚点变了
+      // 都要重新落位——
+      // 2.10.69 的 bug：_setOpen 里 _popAnchor = null → insert → 同步回调里
+      // 读到 r、设了 _popAnchor，此时 _popPos 仍是 null（弹层没画出来，
+      // 下一帧才画）。下一帧回调里 `_popAnchor == r` 早退，_popPos 永远
+      // 保持 null → 弹层根本不画，只有鼠标点（不会走键盘那条路）才不关。
+      if (_popAnchor == r && _popPos != null) return;
       _popAnchor = r;
       // 紧贴钮的正中上方（或 dropUp 时的正下方）：水平居中于钮，间隙 8。
       final top = widget.dropUp ? r.bottom + 8 : r.top - 8 - _popH;
@@ -377,10 +387,17 @@ class _VolumeControlState extends State<VolumeControl> {
             }
           },
           onSelect: () {
-            // 未展开时展开（遥控器第一下），已展开再按就收起——不再切静音。
+            // 键盘/遥控器：未展开 → 展开；已展开 → 收起（不再切静音）。
+            //
+            // 鼠标点击（TvFocusable.onTap → _activate → onSelect）走的是同一条：
+            // 指针移上来时 hover 已经把弹层打开了，此时点击若按「已展开 → 收起」
+            // 处理，用户看到的就是「一点音量钮，弹出来又马上没了」。所以只要
+            // 指针还在钮上（_hover），点击就保持展开；移走后由 hover 离开收起。
             if (!_open) {
               _setOpen(true);
               _armClose();
+            } else if (_hover) {
+              _cancelClose();
             } else {
               _cancelClose();
               _setOpen(false);
@@ -424,6 +441,7 @@ class _VolumePopup extends StatelessWidget {
   static const _trackW = _VolumeControlState._trackW;
   static const _trackH = _VolumeControlState._trackH;
   static const _popW = _VolumeControlState._popW;
+  static const _popH = _VolumeControlState._popH;
   static const _thumb = 14.0;
 
   @override
@@ -437,35 +455,24 @@ class _VolumePopup extends StatelessWidget {
           filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18, tileMode: TileMode.clamp),
           child: Container(
             width: _popW,
-            padding: const EdgeInsets.symmetric(horizontal: _VolumeControlState._padH, vertical: _VolumeControlState._padV),
+            height: _popH,
+            padding: const EdgeInsets.symmetric(horizontal: _VolumeControlState._padH),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(999),
               gradient: const LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
+                begin: Alignment.centerLeft,
+                end: Alignment.centerRight,
                 colors: [Color(0x2EFFFFFF), Color(0x17FFFFFF)],
               ),
               border: Border.all(color: Colors.white.withValues(alpha: 0.22), width: 1.2),
               boxShadow: const [BoxShadow(color: Color(0x4D000000), blurRadius: 24, offset: Offset(0, 8))],
             ),
-            child: Column(
+            // 一行：轨道在左、数值在轨道右边（用户要求数字挪到音量条右边；
+            // 整体高 = 原来竖条的宽 52 像素，只是把竖条掰成横的）。
+            child: Row(
               mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                SizedBox(
-                  height: _VolumeControlState._labelH,
-                  child: Text(
-                    '${(volume * 100).round()}',
-                    textAlign: TextAlign.center,
-                    // 显式 none：Overlay 里没有 Material 祖先，默认会带黄色下划线。
-                    style: Zt.caption.copyWith(
-                      fontSize: 14,
-                      color: Colors.white70,
-                      decoration: TextDecoration.none,
-                      decorationColor: Colors.transparent,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: _VolumeControlState._rowGap),
                 LayoutBuilder(
                   builder: (context, box) {
                     void pick(double dx) {
@@ -484,7 +491,7 @@ class _VolumePopup extends StatelessWidget {
                       child: SizedBox(
                         width: _trackW,
                         // 命中区比 6px 轨道高，好点也好拖。
-                        height: 20,
+                        height: 22,
                         child: Stack(
                           alignment: Alignment.centerLeft,
                           children: [
@@ -517,6 +524,21 @@ class _VolumePopup extends StatelessWidget {
                       ),
                     );
                   },
+                ),
+                const SizedBox(width: _VolumeControlState._gap),
+                SizedBox(
+                  width: _VolumeControlState._labelW,
+                  child: Text(
+                    '${(volume * 100).round()}',
+                    textAlign: TextAlign.center,
+                    // 显式 none：Overlay 里没有 Material 祖先，默认会带黄色下划线。
+                    style: Zt.caption.copyWith(
+                      fontSize: 14,
+                      color: Colors.white70,
+                      decoration: TextDecoration.none,
+                      decorationColor: Colors.transparent,
+                    ),
+                  ),
                 ),
               ],
             ),
