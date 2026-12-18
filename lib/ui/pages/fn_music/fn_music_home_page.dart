@@ -19,6 +19,7 @@ import '../../widgets/media_row.dart';
 import '../../widgets/net_image.dart';
 import '../../widgets/volume_control.dart';
 import 'fn_music_detail_page.dart';
+import 'fn_music_explore_page.dart';
 import 'fn_music_library_page.dart';
 import 'fn_music_player_page.dart';
 import 'fn_music_sign_in_page.dart';
@@ -32,6 +33,9 @@ import 'music_entry_card.dart';
 /// 行与行之间（以及末行 ↔ 悬浮条播放钮、首行 ↔ 顶部漫游卡）按行索引算，
 /// 见 [FnMusicHomePage._pageKeys]——侧栏浮在左上、悬浮条在 Stack 另一层，
 /// 几何遍历会把 Up 抢去侧栏或够不到悬浮条。
+/// 顶部导航栏的两个页签：「经典」= 原来的首页，「探索」= 随机封面墙。
+enum _MusicTab { classic, explore }
+
 class FnMusicHomePage extends StatefulWidget {
   const FnMusicHomePage({super.key});
 
@@ -112,6 +116,15 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   /// 第 i 个数据行的 MediaRow.zoneKey（build 里对齐到当前行数）。
   final List<GlobalKey> _rowKeys = [];
 
+  /// 顶部导航当前选中的页签。
+  _MusicTab _tab = _MusicTab.classic;
+
+  /// 探索页首次切过去才构建（免得经典页一进来就拉封面池）。
+  bool _exploreBuilt = false;
+  final _navClassicNode = FocusNode(debugLabel: 'fnmusic-nav-classic');
+  final _navExploreNode = FocusNode(debugLabel: 'fnmusic-nav-explore');
+  final GlobalKey<FnMusicExplorePageState> _exploreKey = GlobalKey<FnMusicExplorePageState>();
+
   @override
   void initState() {
     super.initState();
@@ -144,6 +157,8 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     _barVolNode.dispose();
     _barQueueNode.dispose();
     _roamNode.dispose();
+    _navClassicNode.dispose();
+    _navExploreNode.dispose();
     super.dispose();
   }
 
@@ -403,7 +418,12 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
       // 悬浮条 ↑ 回「漫游」卡。↓ 不处理：音量钮展开了要留给它自己调音量
       // （VolumeControl.onKey 先于这里被调）。
       if (up) {
-        _focusRoam();
+        // 探索页里从播放条 ↑ 回封面墙（经典页仍回漫游卡）。
+        if (_tab == _MusicTab.explore) {
+          _enterTabContent();
+        } else {
+          _focusRoam();
+        }
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
@@ -456,6 +476,106 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     // 第一行 ↑ → 漫游入口卡。
     _focusRoam();
     return KeyEventResult.handled;
+  }
+
+  // ---- 顶部导航 / 切换 ------------------------------------------------------
+
+  /// 切换页签：切完把焦点交给目标页内容（探索墙 / 漫游卡），键盘能直接操作。
+  void _switchTab(_MusicTab t) {
+    if (_tab == t) {
+      _enterTabContent();
+      return;
+    }
+    setState(() {
+      _tab = t;
+      if (t == _MusicTab.explore) _exploreBuilt = true;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _enterTabContent();
+    });
+  }
+
+  void _enterTabContent() {
+    if (_tab == _MusicTab.explore) {
+      _exploreKey.currentState?.enter();
+    } else if (_roamNode.canRequestFocus) {
+      _roamNode.requestFocus();
+    }
+  }
+
+  /// 把焦点交给顶部导航栏当前页签（经典页漫游卡 ↑、探索墙最上方按 ↑、播放条 ↑ 也走这里）。
+  void _focusNav() {
+    final node = _tab == _MusicTab.explore ? _navExploreNode : _navClassicNode;
+    if (node.canRequestFocus) node.requestFocus();
+  }
+
+  /// 导航栏按键：←/→ 在两个页签间移动，↓ 回到当前页内容；确认键由
+  /// TvFocusable 走 onSelect 切页。
+  KeyEventResult _navKeys(KeyEvent event, _MusicTab self) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.arrowRight) {
+      final other = self == _MusicTab.classic ? _navExploreNode : _navClassicNode;
+      if (other.canRequestFocus) other.requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowDown) {
+      _enterTabContent();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  Widget _topNav(L10n l10n) {
+    Widget tab(_MusicTab t, FocusNode node, String label, Key key) {
+      final selected = _tab == t;
+      return TvFocusable(
+        focusNode: node,
+        onKey: (e) => _navKeys(e, t),
+        onSelect: () => _switchTab(t),
+        builder: (context, focused) => AnimatedContainer(
+          key: key,
+          duration: Zm.fast,
+          curve: Zm.curve,
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 6),
+          decoration: BoxDecoration(
+            color: selected ? Colors.white : (focused ? Colors.white.withValues(alpha: 0.16) : Colors.transparent),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: selected ? Colors.transparent : Colors.white.withValues(alpha: focused ? 0.55 : 0.10),
+              width: 1,
+            ),
+          ),
+          child: Text(
+            label,
+            style: Zt.label.copyWith(
+              fontSize: 16,
+              color: selected ? Colors.black : Colors.white.withValues(alpha: focused ? 1 : 0.86),
+              decoration: TextDecoration.none,
+              decorationColor: Colors.transparent,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: const Color(0x73000000),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.08), width: 1),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          tab(_MusicTab.classic, _navClassicNode, l10n.musicTabClassic, const ValueKey('fnmusic-tab-classic')),
+          const SizedBox(width: 4),
+          tab(_MusicTab.explore, _navExploreNode, l10n.musicTabExplore, const ValueKey('fnmusic-tab-explore')),
+        ],
+      ),
+    );
   }
 
   // ---- build ---------------------------------------------------------------
@@ -559,6 +679,39 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
       ),
     );
 
+    // 经典页内容（原首页整页，不含底部悬浮条——悬浮条提到外层两页共用）。
+    final classicBody = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ValueListenableBuilder<int>(
+          valueListenable: _nowPlaying,
+          builder: (context, _, _) => _entryRow(mosaic),
+        ),
+        // 数据行：放不下就滚；放得下（如 1080p 四行数据）时把行排到
+        // 窗口底（末行贴底、悬浮条浮在它上面）。卡片显隐由 Focus 动画
+        // 做（卡片本身在 Focus 下面，带 padding/对齐，外框量出来会比
+        // 列表底多出几像素，所以末行留 14px 余量保证全在窗口内）。
+        Expanded(
+          child: rows.isEmpty
+              ? emptyState
+              : LayoutBuilder(
+                  builder: (context, box) => SingleChildScrollView(
+                    controller: _scroll,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(minHeight: box.maxHeight),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: rows,
+                      ),
+                    ),
+                  ),
+                ),
+        ),
+        const SizedBox(height: 12),
+      ],
+    );
+
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
@@ -568,39 +721,42 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
         child: Stack(
           children: [
             Positioned.fill(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              child: Stack(
+                fit: StackFit.expand,
                 children: [
-                  ValueListenableBuilder<int>(
-                    valueListenable: _nowPlaying,
-                    builder: (context, _, _) => _entryRow(mosaic),
+                  // 经典页（原首页）：未选中时 Offstage 保留状态（滚动位置/焦点记忆）。
+                  Offstage(
+                    offstage: _tab != _MusicTab.classic,
+                    child: TickerMode(enabled: _tab == _MusicTab.classic, child: classicBody),
                   ),
-                  // 数据行：放不下就滚；放得下（如 1080p 四行数据）时把行排到
-                  // 窗口底（末行贴底、悬浮条浮在它上面）。卡片显隐由 Focus 动画
-                  // 做（卡片本身在 Focus 下面，带 padding/对齐，外框量出来会比
-                  // 列表底多出几像素，所以末行留 14px 余量保证全在窗口内）。
-                  Expanded(
-                    child: rows.isEmpty
-                        ? emptyState
-                        : LayoutBuilder(
-                            builder: (context, box) => SingleChildScrollView(
-                              controller: _scroll,
-                              child: ConstrainedBox(
-                                constraints: BoxConstraints(minHeight: box.maxHeight),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisAlignment: MainAxisAlignment.end,
-                                  children: rows,
-                                ),
-                              ),
-                            ),
+                  // 探索页：首次切过去才构建，未选中时保留已抓到的封面池。
+                  if (_exploreBuilt)
+                    Positioned.fill(
+                      child: Offstage(
+                        offstage: _tab != _MusicTab.explore,
+                        child: TickerMode(
+                          enabled: _tab == _MusicTab.explore,
+                          child: FnMusicExplorePage(
+                            key: _exploreKey,
+                            api: _api,
+                            active: _tab == _MusicTab.explore,
+                            onPlaySongs: (songs) => _playAll(songs),
+                            onFocusNav: _focusNav,
                           ),
-                  ),
-                  const SizedBox(height: 12),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
-            // 悬浮播放条：贴底居中、盖在内容之上，始终显示（不随鼠标/时间隐藏）。
+            // 顶部导航：经典 / 探索（居中胶囊，避开右上角时钟与左侧栏）。
+            Positioned(
+              left: 0,
+              right: 0,
+              top: 8,
+              child: Center(child: _topNav(l10n)),
+            ),
+            // 悬浮播放条：贴底居中、盖在内容之上，始终显示（经典/探索共用）。
             Positioned(
               left: 0,
               right: 0,
@@ -727,6 +883,10 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
                             onKey: (event) {
                               if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.arrowDown) {
                                 _focusRow(0);
+                                return KeyEventResult.handled;
+                              }
+                              if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.arrowUp) {
+                                _focusNav();
                                 return KeyEventResult.handled;
                               }
                               return KeyEventResult.ignored;

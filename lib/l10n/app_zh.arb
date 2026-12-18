@@ -847,6 +847,8 @@
   "musicPasswordRequired": "请输入密码",
   "musicRecentAlbums": "最近添加",
   "musicRoam": "漫游",
+  "musicTabClassic": "经典",
+  "musicTabExplore": "探索",
   "musicPlaylists": "歌单",
   "musicArtists": "歌手",
   "musicFavorites": "喜欢的歌曲",

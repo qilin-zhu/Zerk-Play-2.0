@@ -1743,6 +1743,8 @@
   "musicPasswordRequired": "Enter your password",
   "musicRecentAlbums": "Recently added",
   "musicRoam": "Roam",
+  "musicTabClassic": "Classic",
+  "musicTabExplore": "Explore",
   "musicPlaylists": "Playlists",
   "musicArtists": "Artists",
   "musicFavorites": "Favourite songs",

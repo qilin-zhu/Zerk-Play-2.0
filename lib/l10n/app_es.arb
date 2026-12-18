@@ -751,6 +751,8 @@
   "musicPasswordRequired": "Introduce la contraseña",
   "musicRecentAlbums": "Añadidos recientemente",
   "musicRoam": "Explorar",
+  "musicTabClassic": "Clásico",
+  "musicTabExplore": "Explorar",
   "musicPlaylists": "Listas de reproducción",
   "musicArtists": "Artistas",
   "musicFavorites": "Canciones favoritas",

@@ -751,6 +751,8 @@
   "musicPasswordRequired": "Saisissez le mot de passe",
   "musicRecentAlbums": "Ajouts récents",
   "musicRoam": "Balade",
+  "musicTabClassic": "Classique",
+  "musicTabExplore": "Explorer",
   "musicPlaylists": "Playlists",
   "musicArtists": "Artistes",
   "musicFavorites": "Titres favoris",

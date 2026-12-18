@@ -371,7 +371,18 @@ class _RoamMosaicState extends State<_RoamMosaic> with SingleTickerProviderState
               child: Transform.translate(
                 // 两份面板上移 0..panelH：移完一份后与起点像素完全重合。
                 offset: Offset(0, -(_phase * panelH)),
-                child: Column(mainAxisSize: MainAxisSize.min, children: rows),
+                // 两份面板叠起来本来就会比墙高长（多出来的是无缝循环用的下半
+                // 截，外面 ClipRect 裁掉）。不能把 Column 直接卡在墙高里——
+                // 有效封面 >=10 张、切成 4 列时会触发 RenderFlex overflow
+                // 报错；这里放开高度、顶部对齐，绘制结果不变。
+                child: OverflowBox(
+                  alignment: Alignment.topLeft,
+                  minWidth: wallW,
+                  maxWidth: wallW,
+                  minHeight: 0,
+                  maxHeight: double.infinity,
+                  child: Column(mainAxisSize: MainAxisSize.min, children: rows),
+                ),
               ),
             ),
           ),

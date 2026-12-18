@@ -328,6 +328,34 @@ FnMusicPlaylist mapFnMusicPlaylist(Object? json) {
   );
 }
 
+/// 探索墙封面的来源类型：专辑 / 歌单 / 单曲。
+enum FnMusicExploreKind { album, playlist, song }
+
+/// 探索页封面墙上的一张卡（随机从库里抽到的封面）。
+final class FnMusicExploreCover {
+  const FnMusicExploreCover({
+    required this.id,
+    required this.title,
+    required this.subtitle,
+    required this.coverId,
+    required this.kind,
+    this.trackCount = 0,
+    this.song,
+  });
+
+  final String id;
+  final String title;
+  final String subtitle;
+  final String coverId;
+  final FnMusicExploreKind kind;
+
+  /// 歌单曲目数（kind == playlist 且 subtitle 为空时界面显示用）。
+  final int trackCount;
+
+  /// 单曲来源时直接带着这首歌，点播放不用再查服务端。
+  final FnMusicSong? song;
+}
+
 // -------------------------------------------------------------- 客户端
 
 /// 漫游接口的一次返回：当前曲 + 下一首候选 + roamId（下次请求要带回）。
@@ -572,6 +600,102 @@ final class FnMusicApi {
   Future<List<FnMusicSong>> recentPlayed({int size = 100}) async {
     final data = await get('/api/v1/play-history/list', query: {'page': '1', 'size': '$size'});
     return _listOf(data, mapFnMusicSong);
+  }
+
+  /// 探索页的随机封面池：**不拉全库**，先拿 `total` 再随机挑几页专辑。
+  ///
+  /// 专辑不够（或请求失败）时依次回退歌单、最近 200 首单曲的封面，保证探索
+  /// 墙在只有少量专辑的库上也能铺起来。返回去重后的封面（最多 [wanted] 张）。
+  /// [random] 仅供测试注入固定种子。
+  Future<List<FnMusicExploreCover>> exploreCovers({int wanted = 120, Random? random}) async {
+    final rnd = random ?? Random();
+    final out = <FnMusicExploreCover>[];
+    final seen = <String>{};
+    void add(FnMusicExploreCover c) {
+      if (out.length >= wanted) return;
+      if (c.coverId.isEmpty || c.id.isEmpty) return;
+      if (!seen.add('${c.kind.name}:${c.id}')) return;
+      out.add(c);
+    }
+
+    // 1) 专辑：按 total 随机挑页，避免把几千张专辑全拉下来。
+    try {
+      const sort = 'newTrackAddedAt,desc';
+      final probe = await get('/api/v1/album/list', query: {'page': '1', 'size': '1', 'sort': sort});
+      final total = _n(_asMap(probe)['total']);
+      const pageSize = 100;
+      final pages = total <= 0 ? 0 : (total + pageSize - 1) ~/ pageSize;
+      if (pages > 0) {
+        final order = [for (var i = 1; i <= pages; i++) i]..shuffle(rnd);
+        // 目标 120 张：抽 3 页左右（每页 100）就够，最多多抽一页防封面缺失。
+        final wantPages = ((wanted / pageSize).ceil() + 1).clamp(2, 5);
+        final albums = <FnMusicAlbum>[];
+        for (final page in order.take(wantPages)) {
+          try {
+            final data =
+                await get('/api/v1/album/list', query: {'page': '$page', 'size': '$pageSize', 'sort': sort});
+            albums.addAll(_listOf(data, mapFnMusicAlbum));
+          } catch (e) {
+            _debug('[fnmusic] explore album page $page failed: $e');
+          }
+          if (albums.length >= wanted * 2) break;
+        }
+        albums.shuffle(rnd);
+        for (final a in albums) {
+          add(FnMusicExploreCover(
+            id: a.id,
+            title: a.name,
+            subtitle: a.artist,
+            coverId: a.coverId,
+            kind: FnMusicExploreKind.album,
+          ));
+          if (out.length >= wanted) break;
+        }
+      }
+    } catch (e) {
+      _debug('[fnmusic] explore albums failed: $e');
+    }
+    if (out.length >= wanted) return out;
+
+    // 2) 歌单兜底。
+    try {
+      final data = await get('/api/v1/playlist/list', query: {'page': '1', 'size': '200'});
+      final playlists = _listOf(data, mapFnMusicPlaylist)..shuffle(rnd);
+      for (final p in playlists) {
+        add(FnMusicExploreCover(
+          id: p.id,
+          title: p.name,
+          subtitle: '',
+          coverId: p.coverId,
+          kind: FnMusicExploreKind.playlist,
+          trackCount: p.trackCount,
+        ));
+        if (out.length >= wanted) break;
+      }
+    } catch (e) {
+      _debug('[fnmusic] explore playlists failed: $e');
+    }
+    if (out.length >= wanted) return out;
+
+    // 3) 单曲兜底（只取最近一页）。
+    try {
+      final data = await get('/api/v1/track/list', query: {'page': '1', 'size': '200', 'sort': 'createdAt,desc'});
+      final songs = _listOf(data, mapFnMusicSong)..shuffle(rnd);
+      for (final s in songs) {
+        add(FnMusicExploreCover(
+          id: s.id,
+          title: s.title,
+          subtitle: s.artist,
+          coverId: s.coverId,
+          kind: FnMusicExploreKind.song,
+          song: s,
+        ));
+        if (out.length >= wanted) break;
+      }
+    } catch (e) {
+      _debug('[fnmusic] explore songs failed: $e');
+    }
+    return out;
   }
 
   /// 漫游模式起步：服务端返回一首「current」与上一首/下一首的候选。
