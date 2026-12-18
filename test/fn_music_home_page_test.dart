@@ -10,6 +10,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
@@ -22,6 +23,7 @@ import 'package:zerk_play/app/app_services.dart';
 import 'package:zerk_play/l10n/l10n.dart';
 import 'package:zerk_play/playback/music/music_player.dart';
 import 'package:zerk_play/services/fnmusic/fn_music_api.dart';
+import 'package:zerk_play/ui/core/tv_scale.dart';
 import 'package:zerk_play/ui/pages/fn_music/fn_music_home_page.dart';
 import 'package:zerk_play/ui/pages/fn_music/fn_music_player_page.dart';
 
@@ -134,6 +136,25 @@ Future<void> _pumpApp(WidgetTester tester, AppServices services, Widget home) as
       locale: const Locale('zh'),
       supportedLocales: L10n.supportedLocales,
       localizationsDelegates: L10n.localizationsDelegates,
+      home: AppServicesScope(services: services, child: home),
+    ),
+  );
+}
+
+/// 和真机主入口一样：`MaterialApp.builder` 里套 TvScale（FittedBox 把
+/// 1920×1080 设计稿缩放到窗口）。Overlay 也在 FittedBox 里面，所以
+/// `localToGlobal`（屏幕坐标）和 `Positioned`（设计坐标）差一个缩放系数——
+/// 弹层定位必须按这个环境测，不然测不出来。
+Future<void> _pumpScaledApp(WidgetTester tester, AppServices services, Widget home) async {
+  tester.view.physicalSize = const Size(2560, 1920);
+  tester.view.devicePixelRatio = 2.0; // 1280×960 逻辑
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    MaterialApp(
+      locale: const Locale('zh'),
+      supportedLocales: L10n.supportedLocales,
+      localizationsDelegates: L10n.localizationsDelegates,
+      builder: (context, child) => TvScale(child: child ?? const SizedBox.shrink()),
       home: AppServicesScope(services: services, child: home),
     ),
   );
@@ -506,7 +527,9 @@ void main() {
     expect(FocusManager.instance.primaryFocus, volNode);
 
     final player = MusicPlayer.instance;
+    player.setVolume(0.5);
     final v0 = player.volume;
+    expect(v0, closeTo(0.5, 1e-9));
     expect(player.muted, isFalse);
 
     // 确认键展开滑块（弹层里出现 0~100 的数字）。
@@ -606,8 +629,8 @@ void main() {
       find.ancestor(of: popupNumber, matching: find.byType(Container)).first,
     );
     final btn = volNode.rect;
-    // 播放页这颗在下部控制行，弹层朝下：顶边紧挨钮底（8px 间隙），水平居中。
-    expect(popupRect.top - btn.bottom, inInclusiveRange(0, 16), reason: '音量弹层要紧挨着音量钮（不飘远）');
+    // 播放页这颗在下部控制行，弹层贴钮正上方：底边紧挨钮顶（8px 间隙），水平居中。
+    expect(btn.top - popupRect.bottom, inInclusiveRange(0, 16), reason: '音量弹层要紧挨着音量钮的正上方（不飘远、不能在下面被窗口裁掉）');
     expect((popupRect.center.dx - btn.center.dx).abs(), lessThan(4), reason: '弹层应与音量钮水平居中对齐');
     expect(popupRect.height, closeTo(52, 0.5), reason: '整体高度应等于旧竖条的宽度 52');
     // 数字在轨道右边。
@@ -619,12 +642,12 @@ void main() {
     await _drain(tester);
   });
 
-  testWidgets('播放页：鼠标移到/点击音量钮，弹层应展开（不能被点击又收起）', (tester) async {
+  testWidgets('播放页(TvScale 缩放)：鼠标经过不弹、点击才弹且在钮正上方、再点收起', (tester) async {
     final backend = FakeBackend(_lrc);
     final services = await _services(backend);
     final api = services.music!;
     MusicPlayer.instance.debugSeedQueue([songOf(1)], api: api);
-    await _pumpApp(tester, services, const FnMusicPlayerPage());
+    await _pumpScaledApp(tester, services, const FnMusicPlayerPage());
     await tester.pumpAndSettle();
 
     final volIcon = find.byWidgetPredicate(
@@ -645,14 +668,159 @@ void main() {
     await g.addPointer(location: const Offset(5, 5));
     await g.moveTo(center);
     await tester.pumpAndSettle();
-    expect(popupNumber, findsOneWidget, reason: '鼠标移到音量钮上应展开弹层（2.10.69 的定位 bug 会什么都不出）');
+    expect(popupNumber, findsNothing, reason: '鼠标经过音量钮不该弹出音量条（必须按一下钮）');
+
     await g.down(center);
     await g.up();
-    await tester.pump(const Duration(milliseconds: 16));
-    expect(popupNumber, findsOneWidget, reason: '点击音量钮后弹层应保持展开（不能点一下就消失）');
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(popupNumber, findsOneWidget, reason: '指针仍在钮上，弹层不该自己收起');
+    await tester.pumpAndSettle();
+    expect(popupNumber, findsOneWidget, reason: '点击播放页音量钮应弹出音量条（TvScale 下不能被推到屏幕外）');
+
+    // TvScale 的缩放系数：min(窗口宽/1920, 窗口高/1080)。
+    final k = math.min(1280.0 / TvScale.designWidth, 960.0 / TvScale.designHeight);
+    final iconRect = tester.getRect(volIcon.first);
+    final popupRect = tester.getRect(
+      find.ancestor(of: popupNumber, matching: find.byType(Container)).first,
+    );
+    expect(popupRect.height, closeTo(52 * k, 1.5), reason: '弹层高度 52 设计像素');
+    expect(popupRect.width, closeTo(206 * k, 2.0), reason: '弹层宽度 206 设计像素');
+    // 播放页也贴钮正上方：底边 = 钮顶 - 8 设计像素（钮 56）。
+    expect(
+      popupRect.bottom,
+      closeTo(iconRect.center.dy - 28 * k - 8 * k, 1.5),
+      reason: '弹层应紧贴钮的正上方 8px（缩放后仍贴着）',
+    );
+    expect((popupRect.center.dx - iconRect.center.dx).abs(), lessThan(1.5), reason: '弹层水平居中于钮');
+    // 不被 Overlay 的裁剪框切掉（下方/右侧都在 Overlay 可视矩形内）。
+    final overlayRect = tester.getRect(find.byType(Overlay).first);
+    expect(popupRect.top, greaterThanOrEqualTo(overlayRect.top - 0.5), reason: '弹层不能被 Overlay 上沿裁掉');
+    expect(popupRect.bottom, lessThanOrEqualTo(overlayRect.bottom + 0.5), reason: '弹层不能被 Overlay 下沿裁掉');
+    expect(popupRect.left, greaterThanOrEqualTo(overlayRect.left - 0.5), reason: '弹层不能被 Overlay 左沿裁掉');
+    expect(popupRect.right, lessThanOrEqualTo(overlayRect.right + 0.5), reason: '弹层不能被 Overlay 右沿裁掉');
+
+    // 再点一下收起。
+    await g.down(center);
+    await g.up();
+    await tester.pumpAndSettle();
+    expect(popupNumber, findsNothing, reason: '再按一下音量钮应隐藏音量条');
     await g.removePointer();
+    await _drain(tester);
+  });
+
+  testWidgets('首页音量钮(TvScale 缩放)：鼠标经过不弹、点击才在钮正上方弹出，再点收起', (tester) async {
+    final backend = FakeBackend(_lrc);
+    final services = await _services(backend);
+    final api = services.music!;
+    MusicPlayer.instance.debugSeedQueue([songOf(1)], api: api);
+    await _pumpScaledApp(tester, services, const FnMusicHomePage());
+    await tester.pumpAndSettle();
+
+    final volIcon = find.byWidgetPredicate(
+      (w) =>
+          w is Icon &&
+          (w.icon == Icons.volume_up_rounded ||
+              w.icon == Icons.volume_down_rounded ||
+              w.icon == Icons.volume_off_rounded),
+    );
+    expect(volIcon, findsOneWidget);
+    final popupNumber = find.byWidgetPredicate(
+      (w) => w is Text && RegExp(r'^\d+$').hasMatch(w.data ?? '') && w.style?.fontSize == 14,
+    );
+    expect(popupNumber, findsNothing);
+    final center = tester.getCenter(volIcon);
+
+    final g = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await g.addPointer(location: const Offset(5, 5));
+    await g.moveTo(center);
+    await tester.pumpAndSettle();
+    expect(popupNumber, findsNothing, reason: '鼠标经过音量钮不该弹出音量条（必须按一下钮）');
+
+    await g.down(center);
+    await g.up();
+    await tester.pumpAndSettle();
+    expect(popupNumber, findsOneWidget, reason: '点击首页音量钮应弹出音量条');
+
+    final k = math.min(1280.0 / TvScale.designWidth, 960.0 / TvScale.designHeight);
+    final iconRect = tester.getRect(volIcon);
+    final popupRect = tester.getRect(
+      find.ancestor(of: popupNumber, matching: find.byType(Container)).first,
+    );
+    expect(popupRect.height, closeTo(52 * k, 1.5), reason: '弹层高度 52 设计像素');
+    expect(popupRect.width, closeTo(206 * k, 2.0), reason: '弹层宽度 206 设计像素');
+    // 首页朝上弹：底边 = 钮顶 - 8 设计像素（屏幕上看在钮正上方，不能在旁边；音量钮 54）。
+    expect(
+      popupRect.bottom,
+      closeTo(iconRect.center.dy - 27 * k - 8 * k, 1.5),
+      reason: '弹层应紧贴钮的正上方 8px（缩放后仍贴着）',
+    );
+    expect((popupRect.center.dx - iconRect.center.dx).abs(), lessThan(1.5), reason: '弹层水平居中于钮');
+    final overlayRect = tester.getRect(find.byType(Overlay).first);
+    expect(popupRect.top, greaterThanOrEqualTo(overlayRect.top - 0.5), reason: '弹层不能被 Overlay 上沿裁掉');
+    expect(popupRect.bottom, lessThanOrEqualTo(overlayRect.bottom + 0.5), reason: '弹层不能被 Overlay 下沿裁掉');
+
+    await g.down(center);
+    await g.up();
+    await tester.pumpAndSettle();
+    expect(popupNumber, findsNothing, reason: '再按一下音量钮应隐藏音量条');
+    await g.removePointer();
+    await _drain(tester);
+  });
+
+  testWidgets('首页音量条：展开后按住 ←/→ 连续调音量（KeyRepeat 不跳行），再按确定收起', (tester) async {
+    final backend = FakeBackend(_lrc);
+    final services = await _services(backend);
+    final api = services.music!;
+    MusicPlayer.instance.debugSeedQueue([songOf(1)], api: api);
+    await _pumpApp(tester, services, const FnMusicHomePage());
+    await tester.pumpAndSettle();
+
+    FocusNode? volNode;
+    for (final e in find.byType(Focus).evaluate()) {
+      final w = e.widget as Focus;
+      if (w.focusNode?.debugLabel == 'fnmusic-bar-volume') volNode = w.focusNode;
+    }
+    expect(volNode, isNotNull, reason: '首页悬浮条音量钮应有 debugLabel fnmusic-bar-volume');
+
+    final player = MusicPlayer.instance;
+    player.setVolume(0.4);
+    final popupNumber = find.byWidgetPredicate(
+      (w) => w is Text && RegExp(r'^\d+$').hasMatch(w.data ?? '') && w.style?.fontSize == 14,
+    );
+    volNode!.requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(popupNumber, findsOneWidget, reason: '确定键应展开音量条');
+
+    // 按住 →：一次 KeyDown + 5 次 KeyRepeat，都应只调音量。
+    await simulateKeyDownEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump(const Duration(milliseconds: 30));
+    for (var i = 0; i < 5; i++) {
+      await simulateKeyRepeatEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump(const Duration(milliseconds: 30));
+    }
+    await simulateKeyUpEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(player.volume, closeTo(0.7, 1e-6), reason: '按住 → 应连续调 6 步（每步 5%）');
+    expect(FocusManager.instance.primaryFocus, volNode, reason: '按住 → 时焦点应留在音量钮上，不该跳到最近添加那一行');
+    expect(popupNumber, findsOneWidget, reason: '未按确定前弹层应一直展开');
+
+    // 按住 ←：同样只调音量，不回退焦点。
+    await simulateKeyDownEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump(const Duration(milliseconds: 30));
+    for (var i = 0; i < 3; i++) {
+      await simulateKeyRepeatEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump(const Duration(milliseconds: 30));
+    }
+    await simulateKeyUpEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(player.volume, closeTo(0.5, 1e-6), reason: '按住 ← 应连续减 4 步');
+    expect(FocusManager.instance.primaryFocus, volNode, reason: '按住 ← 时焦点也应留在音量钮上');
+    expect(popupNumber, findsOneWidget);
+
+    // 按确定键才收起。
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(popupNumber, findsNothing, reason: '确定键应收起音量条');
     await _drain(tester);
   });
 

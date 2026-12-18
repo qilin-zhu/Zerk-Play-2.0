@@ -12,17 +12,25 @@ import '../theme/tokens.dart';
 /// 音量控制：圆钮 + 点开的**横向**滑块。
 ///
 /// 交互（遥控器/键盘和鼠标两用）：
-/// - 确定键：弹出/收起滑块（**不再切静音**——用户要求取消按音量钮静音）；
-/// - 滑块展开时，←/→ 调音量（每步 5%），再按确定键收起；
-/// - 鼠标：悬停即展开，直接拖滑块（点轨道也行）。
+/// - 确定键 / 鼠标点击：弹出/收起滑块（**不再切静音**——用户要求取消按音量
+///   钮静音）；鼠标**经过不弹**，必须按一下钮才弹（2.10.71 起）。
+/// - 滑块展开时，←/→（含按住连发）调音量（每步 5%），再按确定键收起；
+/// - 鼠标点开后可拖滑块（点轨道也行）。
 ///
 /// 滑块展开后，没在调音量、焦点也不在音量钮上，[autoHide] 后自动收起；
-/// 鼠标悬停/焦点在按钮上/正在拖滑块都会重新计时。
+/// 焦点在按钮上/正在拖滑块都会重新计时。
 ///
 /// 滑块画在 **Overlay** 里（不是钮的子树里）：首页悬浮条是一条 `ClipRRect`
 /// 胶囊，画在钮里的弹层会被整条裁掉、或者压在数据行下面。挂到 Overlay 顶
 /// 层后它盖在整页之上，位置按钮的实时矩形算（[dropUp] = false 往正上方弹，
 /// 值为 true 时往正下方弹），并且**紧挨着钮的正中上方**。
+///
+/// **坐标换算**：根 `MaterialApp.builder` 里的 `TvScale` 用 `FittedBox` 把
+/// 1920×1080 设计稿整体缩放到窗口（k 常 > 1，如 2560×1440 物理屏）。按钮的
+/// `localToGlobal` 是缩放后的屏幕坐标，而 Overlay 里 `Positioned` 用的是
+/// 缩放前的设计坐标——直接拿来摆会把弹层按 k 倍推到旁边/屏幕外（2.10.70
+/// 的「跑到音量钮旁边」「播放页不出现」都是这个）。所以先把钮的矩形经
+/// **Overlay 自己的 RenderBox** `globalToLocal` 换算回 Overlay 局部坐标再算。
 ///
 /// Overlay 里不在页面的 `Material` 之下，`Text` 会落到缺省的 debug 文本样式
 /// （黄色虚线/实线下划线）。所以弹层里的文字一律显式带
@@ -75,7 +83,6 @@ class VolumeControl extends StatefulWidget {
 class _VolumeControlState extends State<VolumeControl> {
   bool _open = false;
   Timer? _closeTimer;
-  bool _hover = false;
   bool _focused = false;
   bool _dragging = false;
 
@@ -109,10 +116,9 @@ class _VolumeControlState extends State<VolumeControl> {
     super.dispose();
   }
 
-  bool get _wantsOpen => _hover || _focused || _dragging;
+  bool get _wantsOpen => _focused || _dragging;
 
-  /// 还需要开着就重新计时，否则立刻收起。悬停离开只给 260ms 缓冲（指针从
-  /// 钮移到滑块途中不闪掉）；其余情况走 [VolumeControl.autoHide]。
+  /// 还需要开着就重新计时，否则立刻收起（[VolumeControl.autoHide]）。
   void _armClose() {
     _closeTimer?.cancel();
     _closeTimer = null;
@@ -127,16 +133,6 @@ class _VolumeControlState extends State<VolumeControl> {
         return;
       }
       _setOpen(false);
-    });
-  }
-
-  /// 指针从钮挪到滑块的半路：只给很短缓冲，不把整个 autoHide 都重算。
-  void _armHoverLeave() {
-    _closeTimer?.cancel();
-    _closeTimer = Timer(const Duration(milliseconds: 260), () {
-      if (!mounted) return;
-      if (_wantsOpen) return;
-      _armClose();
     });
   }
 
@@ -159,8 +155,14 @@ class _VolumeControlState extends State<VolumeControl> {
   /// 自带按键：滑块展开时 ←/→ 调音量。外部钩子没吃（或没有钩子）才走这里；
   /// 处理了返回 handled 让上层吞掉，没处理返回 ignored 继续冒泡（收起时的
   /// ←/→ 要留给首页悬浮条在圆钮间移动焦点）。
+  ///
+  /// 必须同时吃 [KeyRepeatEvent]：按住 ←/→ 时第一下是 KeyDown、之后全是
+  /// Repeat；只认 KeyDown 会让重复事件冒泡到 Focus/ZoneNavigation，把焦点
+  /// 甩到别的区（按住 → 调到音量 100% 后跳到最近添加那一行）。
   KeyEventResult _fwdKey(KeyEvent event) {
-    if (!_open || event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (!_open || (event is! KeyDownEvent && event is! KeyRepeatEvent)) {
+      return KeyEventResult.ignored;
+    }
     switch (event.logicalKey) {
       case LogicalKeyboardKey.arrowLeft:
         _nudge(-1);
@@ -175,12 +177,28 @@ class _VolumeControlState extends State<VolumeControl> {
 
   // ---- 弹层（Overlay）----
 
-  /// 钮的实时矩形（全局坐标），弹层贴着它摆。
+  /// 最近的 Overlay 的渲染盒（弹层的坐标空间 / 裁剪边界）。
+  RenderBox? _overlayBox() {
+    final ro = Overlay.maybeOf(context)?.context.findRenderObject();
+    if (ro is RenderBox && ro.hasSize && ro.attached) return ro;
+    return null;
+  }
+
+  /// 钮的实时矩形（**Overlay 局部坐标**），弹层贴着它摆。
+  ///
+  /// 不直接用 `localToGlobal`：根 `TvScale` 的 `FittedBox` 会缩放坐标，
+  /// 返回的是屏幕坐标，而 Overlay 里 `Positioned` 要的是缩放前的设计坐标。
   Rect? _anchorRect() {
     final ctx = _anchorKey.currentContext;
     if (ctx == null) return null;
     final box = ctx.findRenderObject();
     if (box is! RenderBox || !box.hasSize || !box.attached) return null;
+    final overlayBox = _overlayBox();
+    if (overlayBox != null) {
+      final tl = overlayBox.globalToLocal(box.localToGlobal(Offset.zero));
+      final br = overlayBox.globalToLocal(box.localToGlobal(box.size.bottomRight(Offset.zero)));
+      return Rect.fromPoints(tl, br);
+    }
     return box.localToGlobal(Offset.zero) & box.size;
   }
 
@@ -249,20 +267,31 @@ class _VolumeControlState extends State<VolumeControl> {
       if (_popAnchor == r && _popPos != null) return;
       _popAnchor = r;
       // 紧贴钮的正中上方（或 dropUp 时的正下方）：水平居中于钮，间隙 8。
-      final top = widget.dropUp ? r.bottom + 8 : r.top - 8 - _popH;
-      final pos = Offset(r.center.dx - _popW / 2, top);
+      var top = widget.dropUp ? r.bottom + 8 : r.top - 8 - _popH;
+      var left = r.center.dx - _popW / 2;
+      // 靠窗口边（播放页底部/窄窗口）时收进来：宁可间隙小一点也不能被
+      // Overlay 的裁剪框切掉半截。
+      final overlayBox = _overlayBox();
+      if (overlayBox != null) {
+        final maxTop = (overlayBox.size.height - _popH).clamp(0.0, double.infinity);
+        final maxLeft = (overlayBox.size.width - _popW).clamp(0.0, double.infinity);
+        top = top.clamp(0.0, maxTop);
+        left = left.clamp(0.0, maxLeft);
+      }
+      final pos = Offset(left, top);
       if (_popPos != null && (_popPos! - pos).distance <= 0.5) return;
       _popPos = pos;
       // 已经是 RenderBox 的子级：直接改 BoxParentData.offset，下一帧就摆到位，
       // 不用再重建 OverlayEntry（重建会延迟一帧，钮动的时候看着像弹层在抖）。
+      // pos 已是 Overlay/Stack 的局部坐标（和 Positioned 的 left/top 同一套），
+      // 直接当 Stack 子项的 offset 用。
       final box = _popKey.currentContext?.findRenderObject();
       if (box is RenderBox && box.attached) {
         final parent = box.parent;
         if (parent is RenderBox) {
-          final origin = parent.localToGlobal(Offset.zero);
           final pd = box.parentData;
           if (pd is BoxParentData) {
-            pd.offset = pos - origin;
+            pd.offset = pos;
             parent.markNeedsPaint();
             return;
           }
@@ -350,78 +379,56 @@ class _VolumeControlState extends State<VolumeControl> {
         ),
       );
     }
-    return MouseRegion(
-      onEnter: (_) {
-        if (!widget.enabled) return;
-        _hover = true;
-        _touched();
-        if (!_open) _setOpen(true);
-      },
-      onExit: (_) {
-        _hover = false;
-        if (_focused || _dragging) return;
-        if (_open) {
-          _armHoverLeave();
-        } else {
-          _cancelClose();
-        }
-      },
-      child: SizedBox(
-        key: _anchorKey,
-        width: s,
-        height: s,
-        child: TvFocusable(
-          focusNode: _node,
-          onKey: (event) {
-            final custom = widget.onKey?.call(event);
-            if (custom != null && custom != KeyEventResult.ignored) return custom;
-            return _fwdKey(event);
-          },
-          onFocusChange: (f) {
-            _focused = f;
-            if (f) {
-              _cancelClose();
-            } else {
-              // 焦点离开音量钮（滑到别的按钮）就按 autoHide 倒计时收起。
-              _armClose();
-            }
-          },
-          onSelect: () {
-            // 键盘/遥控器：未展开 → 展开；已展开 → 收起（不再切静音）。
-            //
-            // 鼠标点击（TvFocusable.onTap → _activate → onSelect）走的是同一条：
-            // 指针移上来时 hover 已经把弹层打开了，此时点击若按「已展开 → 收起」
-            // 处理，用户看到的就是「一点音量钮，弹出来又马上没了」。所以只要
-            // 指针还在钮上（_hover），点击就保持展开；移走后由 hover 离开收起。
-            if (!_open) {
-              _setOpen(true);
-              _armClose();
-            } else if (_hover) {
-              _cancelClose();
-            } else {
-              _cancelClose();
-              _setOpen(false);
-            }
-          },
-          builder: (context, focused) => AnimatedContainer(
-            duration: Zm.fast,
-            width: s,
-            height: s,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: focused
-                  ? Colors.white.withValues(alpha: widget.primary ? 0.30 : 0.18)
-                  : Colors.white.withValues(alpha: widget.primary ? 0.08 : 0.06),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: focused ? 0.55 : 0.16),
-                width: 1.2,
-              ),
+    return SizedBox(
+      key: _anchorKey,
+      width: s,
+      height: s,
+      child: TvFocusable(
+        focusNode: _node,
+        onKey: (event) {
+          final custom = widget.onKey?.call(event);
+          if (custom != null && custom != KeyEventResult.ignored) return custom;
+          return _fwdKey(event);
+        },
+        onFocusChange: (f) {
+          _focused = f;
+          if (f) {
+            _cancelClose();
+          } else {
+            // 焦点离开音量钮（滑到别的按钮）就按 autoHide 倒计时收起。
+            _armClose();
+          }
+        },
+        onSelect: () {
+          // 只认「按一下」：鼠标点击和键盘确认键都走这里（TvFocusable.onTap
+          // 和 KeyUp→_activate 最终都调 onSelect）。经过不弹（不再 hover 展开），
+          // 未展开 → 展开；已展开 → 收起（不再切静音）。
+          if (_open) {
+            _cancelClose();
+            _setOpen(false);
+          } else {
+            _setOpen(true);
+            _armClose();
+          }
+        },
+        builder: (context, focused) => AnimatedContainer(
+          duration: Zm.fast,
+          width: s,
+          height: s,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: focused
+                ? Colors.white.withValues(alpha: widget.primary ? 0.30 : 0.18)
+                : Colors.white.withValues(alpha: widget.primary ? 0.08 : 0.06),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: focused ? 0.55 : 0.16),
+              width: 1.2,
             ),
-            child: Icon(
-              _icon,
-              size: widget.iconSize,
-              color: focused ? Colors.white : Colors.white.withValues(alpha: 0.86),
-            ),
+          ),
+          child: Icon(
+            _icon,
+            size: widget.iconSize,
+            color: focused ? Colors.white : Colors.white.withValues(alpha: 0.86),
           ),
         ),
       ),
@@ -446,10 +453,7 @@ class _VolumePopup extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MouseRegion(
-      // 指针停在弹层上不收起（外层 onExit 会被这里覆盖住一段时间）。
-      onEnter: (_) {},
-      child: ClipRRect(
+    return ClipRRect(
         borderRadius: BorderRadius.circular(999),
         child: BackdropFilter(
           filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18, tileMode: TileMode.clamp),
@@ -544,7 +548,6 @@ class _VolumePopup extends StatelessWidget {
             ),
           ),
         ),
-      ),
-    );
+      );
   }
 }

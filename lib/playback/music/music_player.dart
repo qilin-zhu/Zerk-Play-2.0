@@ -110,8 +110,12 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
 
   bool get muted => _player?.state.value.muted ?? false;
 
+  /// 还没有播放内核时记住的音量（默认 1.0）。单测里没有 mpv/Media3 后端，
+  /// 不记住会让 setVolume 变空操作、音量条/键盘调音量都验不出来。
+  double _idleVolume = 1.0;
+
   /// 0.0–1.0，与 [muted] 独立。静音时调音量会自动解除静音。
-  double get volume => _player?.state.value.volume ?? 1.0;
+  double get volume => _player?.state.value.volume ?? _idleVolume;
 
   void setMuted(bool value) {
     final player = _player;
@@ -121,9 +125,9 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
   }
 
   void setVolume(double value) {
-    final player = _player;
-    if (player == null) return;
-    player.setVolume(value.clamp(0.0, 1.0));
+    final next = value.clamp(0.0, 1.0);
+    _idleVolume = next;
+    _player?.setVolume(next);
     notifyListeners();
   }
 

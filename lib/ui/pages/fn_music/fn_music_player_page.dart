@@ -546,9 +546,10 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
         onSelect: player.hasNext ? () => unawaited(MusicPlayer.instance.next()) : () {},
       ),
       const SizedBox(width: 26),
-      // 音量：确定键弹出/收起横向滑块，展开时 ←/→ 调音量（见 VolumeControl）。
-      // dropUp：这颗钮在底部控制行，滑块往下弹（往上是播放键/进度条）。
-      VolumeControl(player: player, dropUp: true),
+      // 音量：点一下弹出/收起横向滑块，展开时 ←/→（含按住）调音量（见
+      // VolumeControl）。弹层贴着钮的正上方，不往下弹——控制行已经贴底，
+      // 往下会被窗口底边裁掉。
+      VolumeControl(player: player),
     ]);
   }
 
