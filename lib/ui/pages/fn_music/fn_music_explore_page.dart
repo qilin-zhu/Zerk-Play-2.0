@@ -13,6 +13,11 @@ import '../../theme/tokens.dart';
 import '../../widgets/common.dart';
 import '../../widgets/net_image.dart';
 
+/// 选中卡右下角播放钮的尺寸与内缩（与 `_ExploreTile` 的 `right/bottom: 10`
+/// 一致；列内点击命中判定 [_playBtnRect] 也用这两个数，别各写一份）。
+const double _explorePlayBtnSize = 44;
+const double _explorePlayBtnInset = 10;
+
 /// 列滚动偏移（像素）。[dir] = +1 向上滚、-1 向下滚；返回值恒在 `[0, cycle)`。
 ///
 /// 单独提成纯函数：测试环境里 Ticker 第一帧就停表（否则 `pumpAndSettle`
@@ -145,6 +150,9 @@ class FnMusicExplorePageState extends State<FnMusicExplorePage> with SingleTicke
   /// 鼠标指针当前所在的列（-1 = 不在任何列上）。
   int _hoverCol = -1;
 
+  /// 指针对准的当前选中卡播放钮：只有这时列接收点击才起播、光标才变手型。
+  bool _hoverPlay = false;
+
   /// 正在拉取播放队列的封面 key（`kind:id`），该卡播放钮显示转圈。
   String? _playingKey;
 
@@ -227,6 +235,7 @@ class FnMusicExplorePageState extends State<FnMusicExplorePage> with SingleTicke
         _busy = false;
         _sel = null;
         _hoverCol = -1;
+        _hoverPlay = false;
         _selByPointer = false;
         _playingKey = null;
         _colTime = List<double>.filled(12, 0);
@@ -331,24 +340,54 @@ class FnMusicExplorePageState extends State<FnMusicExplorePage> with SingleTicke
     });
   }
 
+  /// 列内纵坐标对应的卡片序号：按卡片间距中点为界取最近的一张（落在缝里
+  /// 也有选中）。平移后卡片 j 在列内占 `[j*pitchY - off, j*pitchY - off + tile]`。
+  int _tileAt(_ExploreWallLayout l, _ExploreColumn col, double localDy, double off) {
+    final y = localDy + off;
+    final halfGap = (l.pitchY - l.tile) / 2;
+    var tile = ((y + halfGap) / l.pitchY).floor();
+    if (tile < 0) tile = 0;
+    if (tile >= col.tiles) tile = col.tiles - 1;
+    return tile;
+  }
+
+  /// 卡片 [tile] 右下播放钮在**列内坐标**里的矩形（随滚动偏移 [off] 移动）。
+  Rect _playBtnRect(_ExploreWallLayout l, double off, int tile) {
+    final top = tile * l.pitchY - off;
+    return Rect.fromLTWH(
+      l.tile - _explorePlayBtnInset - _explorePlayBtnSize,
+      top + l.tile - _explorePlayBtnInset - _explorePlayBtnSize,
+      _explorePlayBtnSize,
+      _explorePlayBtnSize,
+    );
+  }
+
   /// 鼠标在整列上移动（不是只在卡片上）：按纵坐标选中最接近的那张卡。
   ///
   /// 不能在每张卡的 MouseRegion.onEnter 里选——卡片之间有 28px+ 的缝，指针
   /// 落进缝里就永远不触发「选中」，表现成「鼠标移上去很多次都不出标题和
   /// 播放钮」。列整块监听 hover，按当前滚动偏移换算卡片序号；列在 hover
   /// 时是暂停的，所以选中的卡片不会从指针下面滑走。
+  ///
+  /// 光标也在这里定：指针对准当前选中卡的播放钮才变手型（[SystemMouseCursors.click]），
+  /// 其余位置是普通箭头。手型必须挂在整列这个 MouseRegion 上——卡片/播放钮
+  /// 自己的命中测试在滚动后够不到（见 [_onColTap]），挂在里面会出现「看着
+  /// 是手型、挪一下就没了」或反过来。
   void _onColHover(int c, Offset local) {
     _hoverCol = c;
     final l = _layout;
     if (l == null || c < 0 || c >= l.columns.length) return;
     final col = l.columns[c];
-    final y = local.dy + _scrollOf(c, col);
-    final halfGap = (l.pitchY - l.tile) / 2;
-    var tile = ((y + halfGap) / l.pitchY).floor();
-    if (tile < 0) tile = 0;
-    if (tile >= col.tiles) tile = col.tiles - 1;
+    final off = _scrollOf(c, col);
+    final tile = _tileAt(l, col, local.dy, off);
+    final onPlay = _playBtnRect(l, off, tile).contains(local);
     if (!_focusNode.hasPrimaryFocus) _focusNode.requestFocus();
-    _setSel(c, tile, byPointer: true);
+    if (_sel == _ExploreSel(c, tile) && _selByPointer && _hoverPlay == onPlay) return;
+    setState(() {
+      _sel = _ExploreSel(c, tile);
+      _selByPointer = true;
+      _hoverPlay = onPlay;
+    });
   }
 
   void _onColExit(int c) {
@@ -357,15 +396,43 @@ class FnMusicExplorePageState extends State<FnMusicExplorePage> with SingleTicke
       setState(() {
         _sel = null;
         _selByPointer = false;
+        _hoverPlay = false;
       });
+    } else if (_hoverPlay) {
+      setState(() => _hoverPlay = false);
     }
   }
 
-  void _onTileTap(int col, int tile) {
+  /// 列内单击：点卡片只选中；点在选中卡右下播放钮上才起播。
+  ///
+  /// 命中判定不能交给卡片/播放钮自己的 GestureDetector：列内容放在
+  /// OverflowBox 里再被 Transform.translate 平移，命中测试先过
+  /// RepaintBoundary/OverflowBox 自己的盒子（只有视口高一屏），平移后的
+  /// 「内容坐标」一超过一屏高就被判为越界返回 false——滚动越远，屏幕下半
+  /// 部分的卡片整个收不到点击（现象：有的封面能按播放、有的不能，不能的
+  /// 指针也不变手型）。所以点击由列外层 GestureDetector（opaque，覆盖整列
+  /// 视口盒子）统一接，再按列内坐标换算卡片和播放钮，与滚动偏移严格一致。
+  void _onColTap(int c, Offset local) {
+    final l = _layout;
+    if (l == null || c < 0 || c >= l.columns.length) return;
     if (!_focusNode.hasPrimaryFocus) _focusNode.requestFocus();
+    final col = l.columns[c];
+    final off = _scrollOf(c, col);
+    final tile = _tileAt(l, col, local.dy, off);
+    if (_playBtnRect(l, off, tile).contains(local)) {
+      final cover = _coverOf(l, _ExploreSel(c, tile));
+      if (cover != null) {
+        unawaited(_playCover(cover));
+        return;
+      }
+    }
     // 鼠标点击封面只选中（起播走右下播放钮）：仍算指针型选中，鼠标离开该列
     // 时选中样式消失、列恢复滚动。
-    _setSel(col, tile, byPointer: true);
+    if (_sel == _ExploreSel(c, tile) && _selByPointer) return;
+    setState(() {
+      _sel = _ExploreSel(c, tile);
+      _selByPointer = true;
+    });
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
@@ -601,8 +668,6 @@ class FnMusicExplorePageState extends State<FnMusicExplorePage> with SingleTicke
         headers: headers,
         selected: _sel == _ExploreSel(col.index, j),
         playing: _playingKey == '${cover.kind.name}:${cover.id}',
-        onTap: () => _onTileTap(col.index, j),
-        onPlay: () => unawaited(_playCover(cover)),
       ),
     );
   }
@@ -667,39 +732,44 @@ class FnMusicExplorePageState extends State<FnMusicExplorePage> with SingleTicke
                     width: layout.tile,
                     height: layout.height,
                     child: MouseRegion(
+                      cursor: _hoverPlay ? SystemMouseCursors.click : SystemMouseCursors.basic,
                       onEnter: (e) => _onColHover(col.index, e.localPosition),
                       onHover: (e) => _onColHover(col.index, e.localPosition),
                       onExit: (_) => _onColExit(col.index),
-                      child: ClipRect(
-                        child: ValueListenableBuilder<int>(
-                          valueListenable: _tick,
-                          builder: (context, _, child) {
-                            final off = exploreColumnOffset(
-                              phase: col.phase,
-                              dir: col.dir,
-                              speed: col.speed,
-                              time: _timeOf(col.index),
-                              cycle: col.cycle,
-                            );
-                            return Transform.translate(offset: Offset(0, -off), child: child);
-                          },
-                          // 列外框被 Positioned 定成 layout.height（tight 约束），
-                          // 直接放 SizedBox(height: 内容高) 会被压回一屏高，里面 Stack
-                          // 默认裁剪 → 只有第一屏的卡片存在，滚过去就整列黑屏。
-                          // OverflowBox 把内容按真实高度放开。
-                          child: RepaintBoundary(
-                            child: OverflowBox(
-                              alignment: Alignment.topLeft,
-                              minWidth: layout.tile,
-                              maxWidth: layout.tile,
-                              minHeight: col.tiles * layout.pitchY,
-                              maxHeight: col.tiles * layout.pitchY,
-                              child: SizedBox(
-                                width: layout.tile,
-                                height: col.tiles * layout.pitchY,
-                                child: Stack(children: [
-                                  for (var j = 0; j < col.tiles; j++) _buildTile(col, j, layout, headers),
-                                ]),
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTapUp: (d) => _onColTap(col.index, d.localPosition),
+                        child: ClipRect(
+                          child: ValueListenableBuilder<int>(
+                            valueListenable: _tick,
+                            builder: (context, _, child) {
+                              final off = exploreColumnOffset(
+                                phase: col.phase,
+                                dir: col.dir,
+                                speed: col.speed,
+                                time: _timeOf(col.index),
+                                cycle: col.cycle,
+                              );
+                              return Transform.translate(offset: Offset(0, -off), child: child);
+                            },
+                            // 列外框被 Positioned 定成 layout.height（tight 约束），
+                            // 直接放 SizedBox(height: 内容高) 会被压回一屏高，里面 Stack
+                            // 默认裁剪 → 只有第一屏的卡片存在，滚过去就整列黑屏。
+                            // OverflowBox 把内容按真实高度放开。
+                            child: RepaintBoundary(
+                              child: OverflowBox(
+                                alignment: Alignment.topLeft,
+                                minWidth: layout.tile,
+                                maxWidth: layout.tile,
+                                minHeight: col.tiles * layout.pitchY,
+                                maxHeight: col.tiles * layout.pitchY,
+                                child: SizedBox(
+                                  width: layout.tile,
+                                  height: col.tiles * layout.pitchY,
+                                  child: Stack(children: [
+                                    for (var j = 0; j < col.tiles; j++) _buildTile(col, j, layout, headers),
+                                  ]),
+                                ),
                               ),
                             ),
                           ),
@@ -730,6 +800,8 @@ abstract final class ZtBackdrop {
   static const wall = Color(0xFF0C0C12);
 }
 
+/// 一张封面卡：纯展示（封面、选中态标题/渐变、播放钮转圈）。点击与悬停命中
+/// 都由列外层统一处理（见 `_onColTap` / `_onColHover`），卡片里不再挂手势。
 class _ExploreTile extends StatelessWidget {
   const _ExploreTile({
     super.key,
@@ -739,8 +811,6 @@ class _ExploreTile extends StatelessWidget {
     required this.headers,
     required this.selected,
     required this.playing,
-    required this.onTap,
-    required this.onPlay,
   });
 
   final FnMusicExploreCover cover;
@@ -749,8 +819,6 @@ class _ExploreTile extends StatelessWidget {
   final Map<String, String> headers;
   final bool selected;
   final bool playing;
-  final VoidCallback onTap;
-  final VoidCallback onPlay;
 
   /// 封面还没加载出来（或加载失败）时的底色：按来源 id 取一个低饱和暗色，
   /// 整墙在冷启动/断网时也有色彩层次，不会是一片黑洞。
@@ -798,108 +866,100 @@ class _ExploreTile extends StatelessWidget {
             ),
           );
 
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: ClipRRect(
-        borderRadius: radius,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            ColoredBox(color: _placeholderColor),
-            image,
-            if (selected) ...[
-              // 底部压暗渐变，保证标题可读（参考图选中态）。
-              const DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [Color(0x00000000), Color(0x00000000), Color(0xCC000000)],
-                    stops: [0, 0.45, 1],
-                  ),
+    return ClipRRect(
+      borderRadius: radius,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ColoredBox(color: _placeholderColor),
+          image,
+          if (selected) ...[
+            // 底部压暗渐变，保证标题可读（参考图选中态）。
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0x00000000), Color(0x00000000), Color(0xCC000000)],
+                  stops: [0, 0.45, 1],
                 ),
               ),
-              Positioned(
-                left: 12,
-                right: 58,
-                bottom: 12,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
+            ),
+            Positioned(
+              left: 12,
+              right: 58,
+              bottom: 12,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    cover.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Zt.label.copyWith(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                      decoration: TextDecoration.none,
+                      decorationColor: Colors.transparent,
+                    ),
+                  ),
+                  if (subtitle.isNotEmpty) ...[
+                    const SizedBox(height: 2),
                     Text(
-                      cover.title,
+                      subtitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: Zt.label.copyWith(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white,
+                      style: Zt.caption.copyWith(
+                        fontSize: 13,
+                        color: Colors.white70,
                         decoration: TextDecoration.none,
                         decorationColor: Colors.transparent,
                       ),
                     ),
-                    if (subtitle.isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        subtitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Zt.caption.copyWith(
-                          fontSize: 13,
-                          color: Colors.white70,
-                          decoration: TextDecoration.none,
-                          decorationColor: Colors.transparent,
-                        ),
-                      ),
-                    ],
                   ],
-                ),
+                ],
               ),
-              Positioned(
-                right: 10,
-                bottom: 10,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: onPlay,
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: Container(
-                      width: 44,
-                      height: 44,
-                      decoration: const BoxDecoration(
-                        color: Colors.white,
-                        shape: BoxShape.circle,
-                        boxShadow: [BoxShadow(color: Color(0x66000000), blurRadius: 8, offset: Offset(0, 2))],
-                      ),
-                      alignment: Alignment.center,
-                      child: playing
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.black87),
-                            )
-                          : const Icon(Icons.play_arrow_rounded, size: 30, color: Colors.black87),
-                    ),
-                  ),
+            ),
+            Positioned(
+              right: _explorePlayBtnInset,
+              bottom: _explorePlayBtnInset,
+              child: Container(
+                width: _explorePlayBtnSize,
+                height: _explorePlayBtnSize,
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  shape: BoxShape.circle,
+                  boxShadow: [BoxShadow(color: Color(0x66000000), blurRadius: 8, offset: Offset(0, 2))],
                 ),
+                alignment: Alignment.center,
+                child: playing
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.black87),
+                      )
+                    : const Icon(Icons.play_arrow_rounded, size: 30, color: Colors.black87),
               ),
-            ],
+            ),
           ],
-        ),
+        ],
       ),
     );
   }
 }
 
-/// 窗口四边效果层：四边压暗的暗角渐变 + 贴边封面逐渐磨砂。
+/// 窗口四边效果层：四边压暗的暗角渐变 + 贴边磨砂。
 ///
-/// 磨砂不能用 ShaderMask 给 [BackdropFilter] 做 alpha 渐隐——BackdropFilter
-/// 读的「背景」取自它所在的 saveLayer，套上 ShaderMask 后读到的就是空层，
-/// 模糊整个消失（测过）。所以每条边叠 3 层由大到小、逐层加重的
-/// BackdropFilter 条带：越贴边叠加越多、累计模糊越强（约 4 → 7.8），再压上
-/// 暗角渐变，层与层之间看不出台阶。
+/// 性能（2.10.75 起）：每条边只留 **1 层** [BackdropFilter]（共 4 个）。
+/// 之前每条边叠了 3 层不同半径的模糊条带来做「由外向内渐弱」（因为
+/// ShaderMask 给 BackdropFilter 做 alpha 渐隐会把背景读成空层、模糊直接
+/// 消失，测过），共 12 个 BackdropFilter。BackdropFilter 每帧都要把底下的
+/// 画面（整面都在滚）重新拷一份做高斯模糊，12 个叠在一起 1440p 下光模糊
+/// 就吃掉整帧预算，封面墙滚动一顿一顿的。现在每条边一层、sigma 取中间
+/// 值，再用比模糊带稍大的暗角渐变把模糊带的内侧边界压在淡淡的暗色下，
+/// 几乎看不出接缝；每帧要模糊的像素面积降到原来的 ~1/4。
 ///
 /// 整层 [IgnorePointer]，不拦鼠标/点击；盖在封面墙之上、底部播放条与顶部
 /// 导航之下。
@@ -907,56 +967,25 @@ class _ExploreEdgeFade extends StatelessWidget {
   const _ExploreEdgeFade();
 
   static const double _topH = 150;
-  static const double _bottomH = 185;
-  static const double _sideW = 110;
+  static const double _bottomH = 180;
+  static const double _sideW = 96;
 
-  /// 每条边的磨砂条带：`_bandSpan[i]` 是第 i 层占整条高度的比例（从大到小
-  /// 叠，越贴边累计的层数越多），`_bandSigma[i]` 是该层自己的模糊半径。
-  static const List<double> _bandSpan = [1.0, 0.66, 0.33];
-  static const List<double> _bandSigma = [4.0, 5.0, 6.0];
+  /// 暗角渐变比磨砂带宽出去的那一截：让磨砂带的内侧硬边界落在暗角里。
+  static const double _fadeOver = 56;
+  static const double _sideOver = 40;
+
+  static const double _sigma = 5.0;
 
   static const _dark = Color(0xFF07070B);
 
-  static Widget _blurBand(double sigma) {
+  /// 一条边的一层磨砂带。`tileMode: clamp` 比 decal 省（不用处理越界透明）。
+  static Widget _blurBand() {
     return ClipRect(
       child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma, tileMode: TileMode.decal),
+        filter: ImageFilter.blur(sigmaX: _sigma, sigmaY: _sigma, tileMode: TileMode.clamp),
         child: const SizedBox.expand(),
       ),
     );
-  }
-
-  /// 一条边（上/下或左/右）的全部磨砂条带，按由宽到窄的顺序给 Stack。
-  static List<Widget> _edgeBands({
-    required bool horizontalEdge,
-    required bool atStart,
-    required double thickness,
-  }) {
-    final out = <Widget>[];
-    for (var i = 0; i < _bandSpan.length; i++) {
-      final span = thickness * _bandSpan[i];
-      final child = _blurBand(_bandSigma[i]);
-      if (horizontalEdge) {
-        out.add(Positioned(
-          top: atStart ? 0 : null,
-          bottom: atStart ? null : 0,
-          left: 0,
-          right: 0,
-          height: span,
-          child: child,
-        ));
-      } else {
-        out.add(Positioned(
-          left: atStart ? 0 : null,
-          right: atStart ? null : 0,
-          top: 0,
-          bottom: 0,
-          width: span,
-          child: child,
-        ));
-      }
-    }
-    return out;
   }
 
   @override
@@ -970,58 +999,102 @@ class _ExploreEdgeFade extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        // 1) 边缘磨砂（先画，后面再压暗）。
-        ..._edgeBands(horizontalEdge: true, atStart: true, thickness: _topH),
-        ..._edgeBands(horizontalEdge: true, atStart: false, thickness: _bottomH),
-        ..._edgeBands(horizontalEdge: false, atStart: true, thickness: _sideW),
-        ..._edgeBands(horizontalEdge: false, atStart: false, thickness: _sideW),
-        // 2) 四边暗角（压到近黑，参考图底部/顶部最重）。
+        // 1) 四边磨砂：每条边一层，先画，后面再压暗。
         Positioned(
           top: 0,
           left: 0,
           right: 0,
           height: _topH,
-          child: darkGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            stops: const [0, 0.55, 1],
-            colors: [_dark.withValues(alpha: 0.92), _dark.withValues(alpha: 0.45), _dark.withValues(alpha: 0)],
-          ),
+          child: _blurBand(),
         ),
         Positioned(
           bottom: 0,
           left: 0,
           right: 0,
           height: _bottomH,
-          child: darkGradient(
-            begin: Alignment.bottomCenter,
-            end: Alignment.topCenter,
-            stops: const [0, 0.5, 1],
-            colors: [_dark.withValues(alpha: 0.95), _dark.withValues(alpha: 0.55), _dark.withValues(alpha: 0)],
-          ),
+          child: _blurBand(),
         ),
         Positioned(
           left: 0,
           top: 0,
           bottom: 0,
           width: _sideW,
-          child: darkGradient(
-            begin: Alignment.centerLeft,
-            end: Alignment.centerRight,
-            stops: const [0, 1],
-            colors: [_dark.withValues(alpha: 0.9), _dark.withValues(alpha: 0)],
-          ),
+          child: _blurBand(),
         ),
         Positioned(
           right: 0,
           top: 0,
           bottom: 0,
           width: _sideW,
+          child: _blurBand(),
+        ),
+        // 2) 四边暗角（压到近黑，参考图底部/顶部最重）。比磨砂带略高，把
+        //    磨砂带的内侧边界盖在暗角下；到磨砂带边沿时仍有约 0.2~0.3 的
+        //    暗度，硬边界看不出来。
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          height: _topH + _fadeOver,
+          child: darkGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            stops: const [0, 0.5, 0.78, 1],
+            colors: [
+              _dark.withValues(alpha: 0.94),
+              _dark.withValues(alpha: 0.62),
+              _dark.withValues(alpha: 0.20),
+              _dark.withValues(alpha: 0),
+            ],
+          ),
+        ),
+        Positioned(
+          bottom: 0,
+          left: 0,
+          right: 0,
+          height: _bottomH + _fadeOver,
+          child: darkGradient(
+            begin: Alignment.bottomCenter,
+            end: Alignment.topCenter,
+            stops: const [0, 0.48, 0.76, 1],
+            colors: [
+              _dark.withValues(alpha: 0.95),
+              _dark.withValues(alpha: 0.62),
+              _dark.withValues(alpha: 0.20),
+              _dark.withValues(alpha: 0),
+            ],
+          ),
+        ),
+        Positioned(
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: _sideW + _sideOver,
+          child: darkGradient(
+            begin: Alignment.centerLeft,
+            end: Alignment.centerRight,
+            stops: const [0, 0.55, 1],
+            colors: [
+              _dark.withValues(alpha: 0.9),
+              _dark.withValues(alpha: 0.35),
+              _dark.withValues(alpha: 0),
+            ],
+          ),
+        ),
+        Positioned(
+          right: 0,
+          top: 0,
+          bottom: 0,
+          width: _sideW + _sideOver,
           child: darkGradient(
             begin: Alignment.centerRight,
             end: Alignment.centerLeft,
-            stops: const [0, 1],
-            colors: [_dark.withValues(alpha: 0.9), _dark.withValues(alpha: 0)],
+            stops: const [0, 0.55, 1],
+            colors: [
+              _dark.withValues(alpha: 0.9),
+              _dark.withValues(alpha: 0.35),
+              _dark.withValues(alpha: 0),
+            ],
           ),
         ),
       ],

@@ -246,12 +246,12 @@ void main() {
     expect(find.byKey(const ValueKey('fnmusic-explore-tile-0-0')), findsOneWidget);
     expect(find.byKey(const ValueKey('fnmusic-explore-tile-0-1')), findsOneWidget);
 
-    // 四边效果层：每边 3 层磨砂条带（4 × 3 = 12 个 BackdropFilter）+ 暗角渐变；
-    // 整层不能被点穿拦截。
+    // 四边效果层：每条边 1 层磨砂（共 4 个 BackdropFilter，多了会拖垮每帧
+    // 模糊开销）+ 暗角渐变；整层不能被点穿拦截。
     expect(
       find.descendant(of: page, matching: find.byType(BackdropFilter)),
-      findsNWidgets(12),
-      reason: '上下左右四条边、每条 3 层由宽到窄的模糊条带',
+      findsNWidgets(4),
+      reason: '上下左右四条边各 1 层磨砂条带',
     );
     expect(find.byType(IgnorePointer), findsWidgets);
     await _drain(tester);
@@ -563,6 +563,84 @@ void main() {
         reason: '第 $c 列在滚动 300 s 后应有卡片铺满屏内（实际只有 $painted/$total 采样点有内容）',
       );
     }
+    await _drain(tester);
+  });
+
+  testWidgets('探索页：滚动很远后屏幕下半部的卡片与播放钮仍能点中，指针变手型', (tester) async {
+    // 回归：列内容放在 OverflowBox 里再被 Transform 平移，命中测试先过
+    // RepaintBoundary/OverflowBox 自己的盒子（只有一屏高），平移后的内容坐标
+    // 一超过一屏高就被判越界 → 下半屏卡片收不到点击、播放钮不亮手型
+    // （用户反馈「有些封面能按播放，很多封面点了没反应」）。
+    final backend = _Backend(albums: 40);
+    final api = backend.build();
+    final played = <List<FnMusicSong>>[];
+    await _pumpExplore(tester, api, onPlaySongs: (songs) async => played.add(songs));
+    await tester.pumpAndSettle();
+    final page = find.byType(FnMusicExplorePage);
+    final state = tester.state<FnMusicExplorePageState>(page);
+    state.enter();
+    await tester.pumpAndSettle();
+
+    // 所有列都滚过一屏高（960），平移后的内容坐标远超列盒子高。
+    state.debugAdvance(63.7);
+    await tester.pump();
+
+    final g = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await g.addPointer(location: const Offset(2, 2));
+    await tester.pumpAndSettle();
+
+    var checked = 0;
+    for (var c = 0; c < state.debugCols; c++) {
+      Finder? tile;
+      Rect? rect;
+      // 屏幕下半部（避开顶部导航与贴底播放条）的一张。
+      for (var j = 0; j < 40; j++) {
+        final f = find.byKey(ValueKey('fnmusic-explore-tile-$c-$j'));
+        if (f.evaluate().isEmpty) continue;
+        final r = tester.getRect(f);
+        if (r.top > 520 && r.bottom < 820) {
+          tile = f;
+          rect = r;
+          break;
+        }
+      }
+      if (tile == null || rect == null) continue;
+      checked++;
+
+      // 悬停选中最接近的一张卡。
+      await g.moveTo(rect.center);
+      await tester.pumpAndSettle();
+      expect(state.debugSel?.$1, c, reason: '列 $c 悬停应选中该列');
+      final icon = find.descendant(of: tile, matching: find.byIcon(Icons.play_arrow_rounded));
+      expect(icon, findsOneWidget, reason: '列 $c 选中卡应出现播放钮');
+
+      // 挪到播放钮中心：命中链路里应有 cursor=click 的 MouseRegion（手型）。
+      final btn = Offset(rect.right - 32, rect.bottom - 32);
+      await g.moveTo(btn);
+      await tester.pumpAndSettle();
+      var clickCursor = false;
+      for (final e in tester.hitTestOnBinding(btn).path) {
+        final t = e.target;
+        if (t is RenderMouseRegion && t.cursor == SystemMouseCursors.click) clickCursor = true;
+      }
+      expect(clickCursor, isTrue, reason: '列 $c 播放钮上指针应变手型（命中链里要有 click 区域）');
+
+      // 点播放钮：起播。
+      final before = played.length;
+      await tester.tapAt(btn);
+      await tester.pumpAndSettle();
+      expect(played.length, before + 1, reason: '列 $c 滚动后点播放钮应起播');
+      expect(backend.requests.any((u) => u.path.endsWith('/api/v1/track/album-detail/list')), isTrue);
+
+      // 点封面中心：只选中不播。
+      await g.moveTo(rect.center);
+      await tester.pumpAndSettle();
+      await tester.tapAt(rect.center);
+      await tester.pumpAndSettle();
+      expect(played.length, before + 1, reason: '列 $c 点封面不直接播放');
+    }
+    expect(checked, greaterThanOrEqualTo(2), reason: '至少验证到两张下半屏的卡');
+    await g.removePointer();
     await _drain(tester);
   });
 }
