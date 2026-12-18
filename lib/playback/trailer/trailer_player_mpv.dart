@@ -9,8 +9,12 @@ import 'chunked_proxy.dart';
 import 'trailer_player.dart';
 import 'trailers.dart';
 
-Future<TrailerPlayer> createMpvTrailerPlayer({required Size renderSize, required bool acceptInvalidCertificates}) =>
-    _MpvTrailerPlayer.create(renderSize, acceptInvalidCertificates);
+Future<TrailerPlayer> createMpvTrailerPlayer({
+  required Size renderSize,
+  required bool acceptInvalidCertificates,
+  Duration? networkTimeout,
+}) =>
+    _MpvTrailerPlayer.create(renderSize, acceptInvalidCertificates, networkTimeout);
 
 const _channel = MethodChannel('zerk/trailer');
 
@@ -31,7 +35,7 @@ final class _MpvTrailerPlayer extends TrailerPlayer {
   @override
   ValueListenable<TrailerState> get state => _state;
 
-  static Future<_MpvTrailerPlayer> create(Size size, bool acceptInvalidCertificates) async {
+  static Future<_MpvTrailerPlayer> create(Size size, bool acceptInvalidCertificates, Duration? networkTimeout) async {
     final mpv = MpvPlayer.create(options: {
       'vo': 'libmpv',
       'config': 'no',
@@ -49,7 +53,7 @@ final class _MpvTrailerPlayer extends TrailerPlayer {
       'audio-file-auto': 'no',
       'cache': 'yes',
       'demuxer-max-bytes': '64MiB',
-      'network-timeout': '15',
+      'network-timeout': '${(networkTimeout ?? const Duration(seconds: 15)).inSeconds}',
       'tls-verify': acceptInvalidCertificates ? 'no' : 'yes',
       'audio-display': 'no',
       'volume': '100',
@@ -74,7 +78,7 @@ final class _MpvTrailerPlayer extends TrailerPlayer {
   }
 
   @override
-  Future<bool> open(TrailerStream trailer, {required bool muted}) async {
+  Future<bool> open(TrailerStream trailer, {required bool muted, Duration timeout = const Duration(seconds: 20)}) async {
     if (_disposed) return false;
     _opening?.complete(false);
     final opening = _opening = Completer<bool>();
@@ -89,7 +93,7 @@ final class _MpvTrailerPlayer extends TrailerPlayer {
     _mpv.setProperty('pause', 'no');
     final opts = [if (audio != null) 'audio-file=${_quoted(audio.toString())}'];
     _mpv.command(['loadfile', video.toString(), 'replace', '-1', opts.join(',')]);
-    return opening.future.timeout(const Duration(seconds: 20), onTimeout: () {
+    return opening.future.timeout(timeout, onTimeout: () {
       if (identical(_opening, opening)) _opening = null;
       _state.value = _state.value.copyWith(failed: true);
       _mpv.command(['stop']);

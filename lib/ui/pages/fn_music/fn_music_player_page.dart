@@ -281,7 +281,16 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
     }
   }
 
-  void _toggle() => unawaited(MusicPlayer.instance.toggle());
+  void _toggle() {
+    final player = MusicPlayer.instance;
+    // 起播失败（流打不开/超时）时主按钮变成重试：再点一次重新起播，
+    // 而不是对着失败的播放器调 toggle（什么也不会发生）。
+    if (player.failed) {
+      unawaited(player.retry());
+      return;
+    }
+    unawaited(player.toggle());
+  }
 
   Future<void> _toggleFav() async {
     final api = _api ?? AppServicesScope.read(context).music;
@@ -534,7 +543,11 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
                 : const [BoxShadow(color: Color(0x33000000), blurRadius: 20, offset: Offset(0, 8))],
           ),
           child: Icon(
-            player.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+            player.failed
+                ? Icons.refresh_rounded
+                : player.paused
+                ? Icons.play_arrow_rounded
+                : Icons.pause_rounded,
             size: 56,
             color: focused ? Colors.white.withValues(alpha: 0.92) : Colors.white70,
           ),

@@ -7,10 +7,18 @@ import 'trailer_player_mpv.dart';
 
 bool get trailersSupported => Host.isDesktop || Host.isAndroid;
 
-Future<TrailerPlayer?> createTrailerPlayer({required Size renderSize, required bool acceptInvalidCertificates}) async {
+Future<TrailerPlayer?> createTrailerPlayer({
+  required Size renderSize,
+  required bool acceptInvalidCertificates,
+  Duration? networkTimeout,
+}) async {
   try {
     if (Host.isAndroid) return await createAndroidTrailerPlayer(renderSize: renderSize);
-    return await createMpvTrailerPlayer(renderSize: renderSize, acceptInvalidCertificates: acceptInvalidCertificates);
+    return await createMpvTrailerPlayer(
+      renderSize: renderSize,
+      acceptInvalidCertificates: acceptInvalidCertificates,
+      networkTimeout: networkTimeout,
+    );
   } catch (e) {
     debugPrint('[trailer] player: $e');
     return null;

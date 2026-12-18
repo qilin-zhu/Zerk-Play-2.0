@@ -611,11 +611,26 @@ final class FnMusicApi {
     final rnd = random ?? Random();
     final out = <FnMusicExploreCover>[];
     final seen = <String>{};
+    // 画面重复的根因：不同歌/专辑可能共用同一张封面（同一专辑的每首歌
+    // coverId 都是专辑封面、合辑复用封面），只按 kind:id 去重挡不住。
+    // 再按 coverId 去重，保证墙上每张图只出现一次。
+    final seenCovers = <String>{};
     void add(FnMusicExploreCover c) {
       if (out.length >= wanted) return;
-      if (c.coverId.isEmpty || c.id.isEmpty) return;
+      if (c.id.isEmpty) return;
+      final cover = cleanMusicCoverId(c.coverId);
+      if (cover.isEmpty) return;
       if (!seen.add('${c.kind.name}:${c.id}')) return;
-      out.add(c);
+      if (!seenCovers.add(cover)) return;
+      out.add(FnMusicExploreCover(
+        id: c.id,
+        title: c.title,
+        subtitle: c.subtitle,
+        coverId: cover,
+        kind: c.kind,
+        trackCount: c.trackCount,
+        song: c.song,
+      ));
     }
 
     // 1) 专辑：按 total 随机挑页，避免把几千张专辑全拉下来。

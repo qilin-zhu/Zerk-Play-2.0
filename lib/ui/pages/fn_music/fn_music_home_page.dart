@@ -237,12 +237,24 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     if (mounted) _reload();
   }
 
-  Future<void> _playAll(List<FnMusicSong> songs, {int index = 0}) async {
+  Future<void> _playAll(List<FnMusicSong> songs, {int index = 0, bool openPlayer = true}) async {
     final api = AppServicesScope.read(context).music;
     if (api == null || songs.isEmpty) return;
+    if (!openPlayer) {
+      // 原地起播（探索页）：不等流打开就返回，底部悬浮条随 MusicPlayer 的
+      // 通知自己更新曲目/播放状态，也不推播放页。
+      unawaited(MusicPlayer.instance.playQueue(songs, index: index, api: api));
+      return;
+    }
     await MusicPlayer.instance.playQueue(songs, index: index, api: api);
     if (!mounted) return;
     await Navigator.of(context, rootNavigator: true).push(tvRoute(const FnMusicPlayerPage(), name: 'fnmusic:player'));
+  }
+
+  /// 悬浮条主按钮：起播失败时变成重试，其余情况切换暂停/播放。
+  void _togglePlayback() {
+    final player = MusicPlayer.instance;
+    unawaited(player.failed ? player.retry() : player.toggle());
   }
 
   void _openAlbum(FnMusicAlbum a) =>
@@ -740,7 +752,8 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
                             key: _exploreKey,
                             api: _api,
                             active: _tab == _MusicTab.explore,
-                            onPlaySongs: (songs) => _playAll(songs),
+                            // 探索页直接原地起播：只更新底部悬浮条，不跳播放页。
+                            onPlaySongs: (songs) => _playAll(songs, openPlayer: false),
                             onFocusNav: _focusNav,
                           ),
                         ),
@@ -776,7 +789,7 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
                         lrcLines: _lrc,
                         lrcFor: _lrcFor,
                         requestLrc: _syncLrc,
-                        onToggle: song == null ? null : () => unawaited(MusicPlayer.instance.toggle()),
+                        onToggle: song == null ? null : _togglePlayback,
                         onPrev: song != null && player.hasPrev
                             ? () => unawaited(MusicPlayer.instance.previous())
                             : null,
@@ -1382,6 +1395,8 @@ class _NowPlayingBarState extends State<_NowPlayingBar> {
                   _glassCircle(
                     icon: !hasSong
                         ? Icons.play_arrow_rounded
+                        : player.failed
+                        ? Icons.refresh_rounded
                         : player.paused
                         ? Icons.play_arrow_rounded
                         : Icons.pause_rounded,

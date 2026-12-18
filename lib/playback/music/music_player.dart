@@ -250,17 +250,39 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
     notifyListeners();
   }
 
+  /// 每次起播的序号：等 open 期间用户又点了别的歌/退出时，旧调用的结果
+  /// 不能再把 `_loading` / `_failed` 写回来。
+  int _openSeq = 0;
+
+  /// 音乐流的等待上限。曲库里有云盘挂载的 flac/alac，服务端首字节偶尔要
+  /// 10~20 s，再叠上读头部（m4a 的 moov 有几百 KB）的时间，20 s 经常不够，
+  /// 会被当成「播放失败」卡在封面+歌词不动。放宽到 45 s。
+  static const _openTimeout = Duration(seconds: 45);
+
+  /// 当前曲流失败后重试（播放页/悬浮条的错误态按钮调用）。
+  Future<void> retry() async {
+    if (_index < 0 || _index >= _queue.length || _loading) return;
+    _failed = false;
+    notifyListeners();
+    await _openAt(_index);
+  }
+
   /// 从当前队列表项起播（seek/失败重试也走这里）。
-  Future<void> _openAt(int index) async {
+  Future<void> _openAt(int index, {int attempt = 0}) async {
     final song = index >= 0 && index < _queue.length ? _queue[index] : null;
     final api = _api;
     if (song == null || api == null) return;
-    final player = _player ??= await TrailerPlayer.create(renderSize: Size.zero);
+    final player = _player ??= await TrailerPlayer.create(
+      renderSize: Size.zero,
+      // 云盘/慢速源：mpv 默认 15 s 连不上就当格式错误，这里放宽到 60 s。
+      networkTimeout: const Duration(seconds: 60),
+    );
     if (player == null) {
       _failed = true;
       notifyListeners();
       return;
     }
+    final seq = ++_openSeq;
     _index = index;
     _loading = true;
     _failed = false;
@@ -268,13 +290,22 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
     // TrailerPlayer.open 内部自己走 ChunkedProxy 把 music-token 头注入本地
     // 代理流（B站投屏同一条通路），这里只递原始地址 + 头。
     final uri = api.streamUri(song.id);
+    final sw = Stopwatch()..start();
     final ok = await player.open(
       TrailerStream(uri, headers: api.streamHeaders(uri)),
       muted: false,
+      timeout: _openTimeout,
     );
+    if (seq != _openSeq) return; // 已被新的起播/退出取代
+    // 秒失败多半是代理/上游的瞬时握手问题（连接刚好被断开、重定向…）：
+    // 自动重来一次，别让用户停在「封面+歌词但一直不动」的死画面。
+    if (!ok && attempt == 0 && sw.elapsed < const Duration(seconds: 5)) {
+      debugPrint('[fnmusic] stream failed fast (${sw.elapsedMilliseconds}ms), retry: ${song.title}');
+      return _openAt(index, attempt: 1);
+    }
     _loading = false;
     if (!ok) {
-      debugPrint('[fnmusic] stream failed: ${song.title}');
+      debugPrint('[fnmusic] stream failed: ${song.title} (${sw.elapsedMilliseconds}ms)');
       _failed = true;
       notifyListeners();
       return;
@@ -588,6 +619,8 @@ final class MusicPlayer extends ChangeNotifier {  MusicPlayer._();
 
   /// 退出音乐会话（设置里断开）时调用。
   Future<void> clear() async {
+    _openSeq++;
+    _loading = false;
     await _player?.stop();
     _roamRoamId = null;
     _roamHistory.clear();

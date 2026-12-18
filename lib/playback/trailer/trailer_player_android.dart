@@ -47,7 +47,7 @@ final class _AndroidTrailerPlayer extends TrailerPlayer {
   }
 
   @override
-  Future<bool> open(TrailerStream trailer, {required bool muted}) async {
+  Future<bool> open(TrailerStream trailer, {required bool muted, Duration timeout = const Duration(seconds: 20)}) async {
     if (_disposed) return false;
     _opening?.complete(false);
     final opening = _opening = Completer<bool>();
@@ -61,7 +61,7 @@ final class _AndroidTrailerPlayer extends TrailerPlayer {
           : proxy.wrap(trailer.audio!, headers: trailer.headers).toString(),
       'muted': muted,
     });
-    return opening.future.timeout(const Duration(seconds: 20), onTimeout: () {
+    return opening.future.timeout(timeout, onTimeout: () {
       if (identical(_opening, opening)) _opening = null;
       _state.value = _state.value.copyWith(failed: true);
       unawaited(_call('stop'));

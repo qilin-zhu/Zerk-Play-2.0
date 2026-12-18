@@ -45,6 +45,13 @@ final class ChunkedProxy {
     return Uri(scheme: 'http', host: '127.0.0.1', port: _server.port, path: '/s/$id');
   }
 
+  /// 上游响应头的等待上限。
+  ///
+  /// 不能太短：飞牛音乐走云盘挂载时首字节偶发要 10~20 s，代理 20 s 就关
+  /// 连接会让播放端拿到空响应（mpv 报 unrecognized file format / 一直卡在
+  /// 封面歌词不动）。放宽到 60 s，和播放端自己的 network-timeout 对齐。
+  static const _headerTimeout = Duration(seconds: 60);
+
   /// 带请求头的透传：Range 原样转发、状态码与关键响应头原样回给播放端。
   /// 上游 403 也照搬——候选链靠它判断换下一个节点。
   Future<void> _passThrough(
@@ -53,12 +60,38 @@ final class ChunkedProxy {
     Uri url,
     Map<String, String> headers,
   ) async {
-    try {
+    final range = req.headers.value(HttpHeaders.rangeHeader);
+    http.Request build() {
       final hr = http.Request(req.method, url);
       hr.headers.addAll(headers);
-      final range = req.headers.value(HttpHeaders.rangeHeader);
       if (range != null) hr.headers['Range'] = range;
-      final up = await _client.send(hr).timeout(const Duration(seconds: 20));
+      return hr;
+    }
+
+    http.Client? temp;
+    Future<http.StreamedResponse> attempt(http.Client c) => c.send(build()).timeout(_headerTimeout);
+    try {
+      http.StreamedResponse up;
+      try {
+        up = await attempt(_client);
+      } on http.ClientException catch (e) {
+        // 复用连接可能刚好被服务端关掉：换一条全新连接重试一次，别把空响应
+        // 直接丢给播放端（表现为整首歌「无法识别格式」）。
+        debugPrint('[trailer] proxy retry: $e');
+        temp = http.Client();
+        up = await attempt(temp);
+      }
+      if (up.statusCode >= 500 && up.statusCode < 600) {
+        // 网关/源站偶发 5xx（后端正忙、上游抖动）：换新连接重试一次；
+        // 还是 5xx 才把错误状态原样给播放端。
+        debugPrint('[trailer] proxy upstream ${up.statusCode}, retry');
+        final first = up;
+        try {
+          await first.stream.drain<void>().timeout(const Duration(seconds: 2));
+        } catch (_) {}
+        temp ??= http.Client();
+        up = await attempt(temp);
+      }
       res.statusCode = up.statusCode;
       for (final k in const [
         HttpHeaders.contentTypeHeader,
@@ -78,8 +111,11 @@ final class ChunkedProxy {
     } catch (e) {
       debugPrint('[trailer] proxy pass: $e');
       try {
+        res.statusCode = HttpStatus.badGateway;
         await res.close();
       } catch (_) {}
+    } finally {
+      temp?.close();
     }
   }
 

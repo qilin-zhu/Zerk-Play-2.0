@@ -27,6 +27,7 @@ import 'package:zerk_play/playback/music/music_player.dart';
 import 'package:zerk_play/services/fnmusic/fn_music_api.dart';
 import 'package:zerk_play/ui/pages/fn_music/fn_music_explore_page.dart';
 import 'package:zerk_play/ui/pages/fn_music/fn_music_home_page.dart';
+import 'package:zerk_play/ui/pages/fn_music/fn_music_player_page.dart';
 
 Map<String, Object?> _song(int i, {String? title, String? coverId}) => {
   'guid': 't$i',
@@ -49,11 +50,15 @@ http.Response _ok([Object? data]) => http.Response.bytes(
 
 /// 可配置的假音乐后端：专辑/歌单/单曲数量、专辑曲目数（供探索页起播用）。
 class _Backend {
-  _Backend({this.albums = 16, this.playlists = 0, this.songs = 0});
+  _Backend({this.albums = 16, this.playlists = 0, this.songs = 0, this.songCover});
 
   final int albums;
   final int playlists;
   final int songs;
+
+  /// 单曲的 coverId 生成：默认每首不同；传固定映射可模拟「同一专辑的多首
+  /// 歌共用同一张专辑封面」。
+  final String Function(int i)? songCover;
   final requests = <Uri>[];
 
   List<Map<String, Object?>> _albums() => [
@@ -89,7 +94,8 @@ class _Backend {
       }
       if (path.endsWith('/api/v1/track/list')) {
         final all = [
-          for (var i = 0; i < songs; i++) _song(i + 1, title: '单曲${i + 1}'),
+          for (var i = 0; i < songs; i++)
+            _song(i + 1, title: '单曲${i + 1}', coverId: songCover?.call(i)),
         ];
         return _ok({'list': all, 'total': all.length});
       }
@@ -199,6 +205,28 @@ void main() {
     expect(fromSongs.every((c) => c.song != null), isTrue);
   });
 
+  test('exploreCovers：同一张封面只出现一次（多首歌共用专辑封面/跨来源重复都去掉）', () async {
+    // 10 首歌只有 3 张封面：不能因为单曲兜底把同一张专辑封面铺 10 遍。
+    final dupSongs = _Backend(albums: 0, playlists: 0, songs: 10, songCover: (i) => 'album_c${i % 3}').build();
+    final fromSongs = await dupSongs.exploreCovers(wanted: 50, random: Random(1));
+    expect(fromSongs, hasLength(3));
+    expect(fromSongs.map((c) => c.coverId).toSet(), {'album_c0', 'album_c1', 'album_c2'});
+
+    // 专辑/歌单已占用的封面，单曲兜底不能再补一张同图的进来。
+    final mixed = _Backend(
+      albums: 3,
+      playlists: 2,
+      songs: 12,
+      songCover: (i) => i.isEven ? 'album_c${i % 3}' : 'track_extra$i',
+    ).build();
+    final covers = await mixed.exploreCovers(wanted: 50, random: Random(1));
+    final ids = covers.map((c) => c.coverId).toList();
+    expect(ids.toSet().length, ids.length, reason: '封面池里不能有重复 coverId');
+    expect(ids, containsAll(['album_c0', 'album_c1', 'album_c2', 'playlist_c0', 'playlist_c1']));
+    // 角色不同也算重复，只留先入池的那张。
+    expect(covers.where((c) => c.coverId.startsWith('album_')).length, 3);
+  });
+
   testWidgets('探索页：8~10 列封面墙、奇列向上偶列向下、Ticker 启动、四边效果层存在', (tester) async {
     final api = _Backend(albums: 16).build();
     await _pumpExplore(tester, api, onPlaySongs: (_) async {});
@@ -300,6 +328,52 @@ void main() {
     await _drain(tester);
   });
 
+  testWidgets('探索页：鼠标停在卡片缝隙/整列任意位置也能选中并显示标题与播放钮', (tester) async {
+    final api = _Backend(albums: 16).build();
+    await _pumpExplore(tester, api, onPlaySongs: (_) async {});
+    await tester.pumpAndSettle();
+    final page = find.byType(FnMusicExplorePage);
+    final state = tester.state<FnMusicExplorePageState>(page);
+    state.enter();
+    await tester.pumpAndSettle();
+    await tester.pumpAndSettle();
+
+    final g = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await g.addPointer(location: const Offset(2, 2));
+    await tester.pumpAndSettle();
+
+    // 列 0 第 0 张与第 1 张之间的竖向缝隙：以前没有卡片 onEnter，悬停在这
+    // 里永远不出标题/播放钮。
+    final r0 = tester.getRect(find.byKey(const ValueKey('fnmusic-explore-tile-0-0')));
+    final r1 = tester.getRect(find.byKey(const ValueKey('fnmusic-explore-tile-0-1')));
+    final gapY = (r0.bottom + r1.top) / 2;
+    // 用第 2、3 张之间的缝隙（在屏幕中部，避开顶部/底部暗角与底部播放条）。
+    final r2 = tester.getRect(find.byKey(const ValueKey('fnmusic-explore-tile-0-2')));
+    final r3 = tester.getRect(find.byKey(const ValueKey('fnmusic-explore-tile-0-3')));
+    final midGapY = r2.bottom < r3.top ? (r2.bottom + r3.top) / 2 : gapY;
+    await g.moveTo(Offset(r2.center.dx, midGapY));
+    await tester.pumpAndSettle();
+
+    expect(state.debugSel?.$1, 0, reason: '停在列 0 的缝隙里也要选中该列最接近的一张');
+    expect(state.debugSelectedCover, isNotNull);
+    expect(
+      find.descendant(of: page, matching: find.byIcon(Icons.play_arrow_rounded)),
+      findsOneWidget,
+      reason: '缝隙悬停同样要出现播放钮',
+    );
+    expect(find.text(state.debugSelectedCover!.title), findsOneWidget, reason: '缝隙悬停也要显示标题');
+
+    // 同一列内移动鼠标（不跨卡片边界也行）：选中跟着指针走。
+    await g.moveTo(r2.center);
+    await tester.pumpAndSettle();
+    expect(state.debugSel, (0, 2));
+    await g.moveTo(r0.center);
+    await tester.pumpAndSettle();
+    expect(state.debugSel, (0, 0));
+    await g.removePointer();
+    await _drain(tester);
+  });
+
   testWidgets('探索页键盘：←→ 换列、↑↓ 换张，最上方再按 ↑ 把焦点交给顶部导航', (tester) async {
     final api = _Backend(albums: 16).build();
     var navCalls = 0;
@@ -396,6 +470,20 @@ void main() {
       find.descendant(of: find.byType(FnMusicExplorePage), matching: find.byIcon(Icons.play_arrow_rounded)),
       findsOneWidget,
     );
+
+    // 探索页点播放：起播但不跳播放页（只更新底部悬浮条）。
+    final albumReqBefore = backend.requests.where((u) => u.path.endsWith('/api/v1/track/album-detail/list')).length;
+    await tester.tap(
+      find.descendant(of: find.byType(FnMusicExplorePage), matching: find.byIcon(Icons.play_arrow_rounded)),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      backend.requests.where((u) => u.path.endsWith('/api/v1/track/album-detail/list')).length,
+      greaterThan(albumReqBefore),
+      reason: '点播放钮应先拉专辑曲目起播',
+    );
+    expect(find.byType(FnMusicPlayerPage), findsNothing, reason: '探索页起播不应跳转到播放页');
+    expect(find.byType(FnMusicExplorePage), findsOneWidget, reason: '应留在探索封面墙');
 
     // 鼠标点顶部「经典」切回原首页。
     await tester.tap(find.byKey(const ValueKey('fnmusic-tab-classic')));

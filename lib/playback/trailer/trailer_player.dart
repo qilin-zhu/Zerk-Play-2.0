@@ -63,9 +63,17 @@ abstract class TrailerPlayer {
 
   static final _live = <TrailerPlayer>{};
 
-  static Future<TrailerPlayer?> create({required Size renderSize, bool acceptInvalidCertificates = false}) async {
+  static Future<TrailerPlayer?> create({
+    required Size renderSize,
+    bool acceptInvalidCertificates = false,
+    Duration? networkTimeout,
+  }) async {
     if (!supported) return null;
-    final p = await impl.createTrailerPlayer(renderSize: renderSize, acceptInvalidCertificates: acceptInvalidCertificates);
+    final p = await impl.createTrailerPlayer(
+      renderSize: renderSize,
+      acceptInvalidCertificates: acceptInvalidCertificates,
+      networkTimeout: networkTimeout,
+    );
     if (p != null) {
       for (final other in _live.toList()) {
         await other.stop();
@@ -83,7 +91,8 @@ abstract class TrailerPlayer {
 
   ValueListenable<TrailerState> get state;
 
-  Future<bool> open(TrailerStream trailer, {required bool muted});
+  /// 起播。等待真正出声（playback-restart）的上限默认 20 s，慢速音源可放宽。
+  Future<bool> open(TrailerStream trailer, {required bool muted, Duration timeout = const Duration(seconds: 20)});
 
   void setMuted(bool muted);
 

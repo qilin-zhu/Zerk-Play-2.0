@@ -331,8 +331,24 @@ class FnMusicExplorePageState extends State<FnMusicExplorePage> with SingleTicke
     });
   }
 
-  void _onColEnter(int c) {
+  /// 鼠标在整列上移动（不是只在卡片上）：按纵坐标选中最接近的那张卡。
+  ///
+  /// 不能在每张卡的 MouseRegion.onEnter 里选——卡片之间有 28px+ 的缝，指针
+  /// 落进缝里就永远不触发「选中」，表现成「鼠标移上去很多次都不出标题和
+  /// 播放钮」。列整块监听 hover，按当前滚动偏移换算卡片序号；列在 hover
+  /// 时是暂停的，所以选中的卡片不会从指针下面滑走。
+  void _onColHover(int c, Offset local) {
     _hoverCol = c;
+    final l = _layout;
+    if (l == null || c < 0 || c >= l.columns.length) return;
+    final col = l.columns[c];
+    final y = local.dy + _scrollOf(c, col);
+    final halfGap = (l.pitchY - l.tile) / 2;
+    var tile = ((y + halfGap) / l.pitchY).floor();
+    if (tile < 0) tile = 0;
+    if (tile >= col.tiles) tile = col.tiles - 1;
+    if (!_focusNode.hasPrimaryFocus) _focusNode.requestFocus();
+    _setSel(c, tile, byPointer: true);
   }
 
   void _onColExit(int c) {
@@ -343,11 +359,6 @@ class FnMusicExplorePageState extends State<FnMusicExplorePage> with SingleTicke
         _selByPointer = false;
       });
     }
-  }
-
-  void _onTileEnter(int col, int tile) {
-    if (!_focusNode.hasPrimaryFocus) _focusNode.requestFocus();
-    _setSel(col, tile, byPointer: true);
   }
 
   void _onTileTap(int col, int tile) {
@@ -471,7 +482,8 @@ class FnMusicExplorePageState extends State<FnMusicExplorePage> with SingleTicke
         AppLog.write('[fnmusic] explore play empty: $key');
         return;
       }
-      setState(() => _playingKey = null);
+      // 起播完成（队列就绪/失败）前卡片上的转圈一直保留：探索页不再跳播放页，
+      // 用户靠这个转圈和底部悬浮条判断点击已经生效。
       await widget.onPlaySongs(songs);
     } catch (e) {
       AppLog.write('[fnmusic] explore play failed: $key $e');
@@ -589,7 +601,6 @@ class FnMusicExplorePageState extends State<FnMusicExplorePage> with SingleTicke
         headers: headers,
         selected: _sel == _ExploreSel(col.index, j),
         playing: _playingKey == '${cover.kind.name}:${cover.id}',
-        onEnter: () => _onTileEnter(col.index, j),
         onTap: () => _onTileTap(col.index, j),
         onPlay: () => unawaited(_playCover(cover)),
       ),
@@ -656,7 +667,8 @@ class FnMusicExplorePageState extends State<FnMusicExplorePage> with SingleTicke
                     width: layout.tile,
                     height: layout.height,
                     child: MouseRegion(
-                      onEnter: (_) => _onColEnter(col.index),
+                      onEnter: (e) => _onColHover(col.index, e.localPosition),
+                      onHover: (e) => _onColHover(col.index, e.localPosition),
                       onExit: (_) => _onColExit(col.index),
                       child: ClipRect(
                         child: ValueListenableBuilder<int>(
@@ -727,7 +739,6 @@ class _ExploreTile extends StatelessWidget {
     required this.headers,
     required this.selected,
     required this.playing,
-    required this.onEnter,
     required this.onTap,
     required this.onPlay,
   });
@@ -738,7 +749,6 @@ class _ExploreTile extends StatelessWidget {
   final Map<String, String> headers;
   final bool selected;
   final bool playing;
-  final VoidCallback onEnter;
   final VoidCallback onTap;
   final VoidCallback onPlay;
 
@@ -788,98 +798,95 @@ class _ExploreTile extends StatelessWidget {
             ),
           );
 
-    return MouseRegion(
-      onEnter: (_) => onEnter(),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: ClipRRect(
-          borderRadius: radius,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              ColoredBox(color: _placeholderColor),
-              image,
-              if (selected) ...[
-                // 底部压暗渐变，保证标题可读（参考图选中态）。
-                const DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [Color(0x00000000), Color(0x00000000), Color(0xCC000000)],
-                      stops: [0, 0.45, 1],
-                    ),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: ClipRRect(
+        borderRadius: radius,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            ColoredBox(color: _placeholderColor),
+            image,
+            if (selected) ...[
+              // 底部压暗渐变，保证标题可读（参考图选中态）。
+              const DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Color(0x00000000), Color(0x00000000), Color(0xCC000000)],
+                    stops: [0, 0.45, 1],
                   ),
                 ),
-                Positioned(
-                  left: 12,
-                  right: 58,
-                  bottom: 12,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
+              ),
+              Positioned(
+                left: 12,
+                right: 58,
+                bottom: 12,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      cover.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Zt.label.copyWith(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                        decoration: TextDecoration.none,
+                        decorationColor: Colors.transparent,
+                      ),
+                    ),
+                    if (subtitle.isNotEmpty) ...[
+                      const SizedBox(height: 2),
                       Text(
-                        cover.title,
+                        subtitle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: Zt.label.copyWith(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
-                          color: Colors.white,
+                        style: Zt.caption.copyWith(
+                          fontSize: 13,
+                          color: Colors.white70,
                           decoration: TextDecoration.none,
                           decorationColor: Colors.transparent,
                         ),
                       ),
-                      if (subtitle.isNotEmpty) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          subtitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Zt.caption.copyWith(
-                            fontSize: 13,
-                            color: Colors.white70,
-                            decoration: TextDecoration.none,
-                            decorationColor: Colors.transparent,
-                          ),
-                        ),
-                      ],
                     ],
-                  ),
+                  ],
                 ),
-                Positioned(
-                  right: 10,
-                  bottom: 10,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: onPlay,
-                    child: MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      child: Container(
-                        width: 44,
-                        height: 44,
-                        decoration: const BoxDecoration(
-                          color: Colors.white,
-                          shape: BoxShape.circle,
-                          boxShadow: [BoxShadow(color: Color(0x66000000), blurRadius: 8, offset: Offset(0, 2))],
-                        ),
-                        alignment: Alignment.center,
-                        child: playing
-                            ? const SizedBox(
-                                width: 20,
-                                height: 20,
-                                child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.black87),
-                              )
-                            : const Icon(Icons.play_arrow_rounded, size: 30, color: Colors.black87),
+              ),
+              Positioned(
+                right: 10,
+                bottom: 10,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onPlay,
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: Container(
+                      width: 44,
+                      height: 44,
+                      decoration: const BoxDecoration(
+                        color: Colors.white,
+                        shape: BoxShape.circle,
+                        boxShadow: [BoxShadow(color: Color(0x66000000), blurRadius: 8, offset: Offset(0, 2))],
                       ),
+                      alignment: Alignment.center,
+                      child: playing
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.black87),
+                            )
+                          : const Icon(Icons.play_arrow_rounded, size: 30, color: Colors.black87),
                     ),
                   ),
                 ),
-              ],
+              ),
             ],
-          ),
+          ],
         ),
       ),
     );
