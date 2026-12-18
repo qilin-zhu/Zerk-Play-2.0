@@ -183,6 +183,7 @@ class FnMusicExplorePageState extends State<FnMusicExplorePage> with SingleTicke
   @visibleForTesting
   void debugAdvance(double seconds) => _advance(seconds);
 
+
   @override
   void initState() {
     super.initState();
@@ -670,13 +671,24 @@ class FnMusicExplorePageState extends State<FnMusicExplorePage> with SingleTicke
                             );
                             return Transform.translate(offset: Offset(0, -off), child: child);
                           },
+                          // 列外框被 Positioned 定成 layout.height（tight 约束），
+                          // 直接放 SizedBox(height: 内容高) 会被压回一屏高，里面 Stack
+                          // 默认裁剪 → 只有第一屏的卡片存在，滚过去就整列黑屏。
+                          // OverflowBox 把内容按真实高度放开。
                           child: RepaintBoundary(
-                            child: SizedBox(
-                              width: layout.tile,
-                              height: col.tiles * layout.pitchY,
-                              child: Stack(children: [
-                                for (var j = 0; j < col.tiles; j++) _buildTile(col, j, layout, headers),
-                              ]),
+                            child: OverflowBox(
+                              alignment: Alignment.topLeft,
+                              minWidth: layout.tile,
+                              maxWidth: layout.tile,
+                              minHeight: col.tiles * layout.pitchY,
+                              maxHeight: col.tiles * layout.pitchY,
+                              child: SizedBox(
+                                width: layout.tile,
+                                height: col.tiles * layout.pitchY,
+                                child: Stack(children: [
+                                  for (var j = 0; j < col.tiles; j++) _buildTile(col, j, layout, headers),
+                                ]),
+                              ),
                             ),
                           ),
                         ),

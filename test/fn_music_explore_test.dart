@@ -11,9 +11,11 @@ library;
 
 import 'dart:convert';
 import 'dart:math';
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -401,5 +403,78 @@ void main() {
     expect(find.byWidgetPredicate((w) => w.runtimeType.toString() == 'MusicEntryCard'), findsWidgets);
     expect(find.byType(FnMusicExplorePage), findsNothing);
     await _drain(tester, services);
+  });
+
+  testWidgets('探索页：滚动越走越远后每一列仍然铺满卡片（列内容不能只存在一屏高）', (tester) async {
+    // 回归：列外框被 Positioned 定成一屏高（tight 约束），里面的内容 SizedBox
+    // 被压回一屏高、Stack 默认裁剪 → 每列只有第一屏的卡片存在，滚动偏移
+    // 一旦超过一屏高整列就变黑，只剩最后一张被切一半。之前初始相位就能让
+    // 一大半列直接黑屏（用户反馈「好多黑屏，封面不能同时显示」）。
+    final backend = _Backend(albums: 120);
+    final api = backend.build();
+    tester.view.physicalSize = const Size(1920, 1080);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final key = GlobalKey();
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: key,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          locale: const Locale('zh'),
+          supportedLocales: L10n.supportedLocales,
+          localizationsDelegates: L10n.localizationsDelegates,
+          home: FnMusicExplorePage(
+            api: api,
+            active: true,
+            onPlaySongs: (_) async {},
+            onFocusNav: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final page = find.byType(FnMusicExplorePage);
+    final state = tester.state<FnMusicExplorePageState>(page);
+    state.enter();
+    await tester.pumpAndSettle();
+
+    // 推进到足够远（速度 12~20 px/s，300 s ≈ 3600~6000 px，远超一屏）。
+    state.debugAdvance(300);
+    await tester.pump();
+
+    // 逐列取屏幕中段像素：每列至少一半采样点不是墙底色（#0C0C12）。
+    final cols = state.debugCols;
+    expect(cols, inInclusiveRange(8, 10));
+    final pitchX = 1920.0 / cols;
+    final tile = (pitchX * 0.78).clamp(96.0, 200.0);
+    late final List<int> data;
+    await tester.runAsync(() async {
+      final boundary = key.currentContext!.findRenderObject() as RenderRepaintBoundary;
+      final img = await boundary.toImage(pixelRatio: 1.0);
+      final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+      data = bd!.buffer.asUint8List();
+    });
+    for (var c = 0; c < cols; c++) {
+      final x = ((c + 0.5) * pitchX).round().clamp(0, 1919);
+      final y0 = 260; // 避开顶部/底部暗角与导航
+      final y1 = 820;
+      var painted = 0;
+      var total = 0;
+      for (var y = y0; y <= y1; y += 10) {
+        final o = (y * 1920 + x) * 4;
+        final r = data[o], g = data[o + 1], b = data[o + 2];
+        final isWall = (r - 12).abs() <= 3 && (g - 12).abs() <= 3 && (b - 18).abs() <= 3;
+        total++;
+        if (!isWall) painted++;
+      }
+      expect(tile, greaterThan(0));
+      expect(
+        painted / total,
+        greaterThan(0.5),
+        reason: '第 $c 列在滚动 300 s 后应有卡片铺满屏内（实际只有 $painted/$total 采样点有内容）',
+      );
+    }
+    await _drain(tester);
   });
 }
