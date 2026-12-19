@@ -263,8 +263,11 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   void _openPlaylist(FnMusicPlaylist p) =>
       Navigator.of(context).push(tvRoute(FnMusicDetailPage.playlist(p), name: 'fnmusic:playlist:${p.id}'));
 
-  void _openPlayer() =>
-      Navigator.of(context, rootNavigator: true).push(tvRoute(const FnMusicPlayerPage(), name: 'fnmusic:player'));
+  /// 打开播放页：在「探索」页签下进去的是探索版（全屏动效舞台 + 左侧效果列表），
+  /// 经典页签维持原来的播放页（封面模糊背景）。
+  void _openPlayer() => Navigator.of(context, rootNavigator: true).push(
+        tvRoute(FnMusicPlayerPage(effects: _tab == _MusicTab.explore), name: 'fnmusic:player'),
+      );
 
   void _openLibrary(FnMusicLibraryKind kind) =>
       Navigator.of(context).push(tvRoute(FnMusicLibraryPage(kind: kind), name: 'fnmusic:library:${kind.name}'));

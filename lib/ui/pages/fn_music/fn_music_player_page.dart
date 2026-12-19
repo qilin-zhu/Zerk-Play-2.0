@@ -18,6 +18,8 @@ import '../../widgets/hero_ambience.dart';
 import '../../widgets/net_image.dart';
 import '../../widgets/volume_control.dart';
 import 'lrc.dart';
+import 'music_effect_stage.dart';
+import 'music_effect_switcher.dart';
 
 /// 音乐播放页。推到 rootNavigator 上，Back 退出后音乐继续在页面栈下面放；
 /// 音乐首页/详情页的「正在播放」入口随时回到这里。
@@ -27,7 +29,12 @@ import 'lrc.dart';
 /// 点歌词行跳时间。播放中左上角返回键默认隐藏：鼠标动才出现，或从收藏按上键
 /// 把它叫出来并把焦点交给它。
 class FnMusicPlayerPage extends StatefulWidget {
-  const FnMusicPlayerPage({super.key});
+  const FnMusicPlayerPage({super.key, this.effects = false});
+
+  /// 探索版播放页：全屏动效舞台（粒子专辑/流彩极光/音域回响）+ 左侧效果列表。
+  /// 默认 false = 经典版原来的播放页（封面模糊背景、无效果列表、原始居中版式），
+  /// 由音乐首页「探索」页签进来时传 true。
+  final bool effects;
 
   @override
   State<FnMusicPlayerPage> createState() => _FnMusicPlayerPageState();
@@ -46,6 +53,9 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
 
   /// 进度条手动 seek 时暂停跟随真实 position，避免拖动中被 position 回写抖回去。
   Duration? _scrubbing;
+
+  /// 背景动效（左侧效果列表当前选中项）。默认粒子专辑。
+  MusicStageEffect _effect = MusicStageEffect.particleAlbum;
 
   /// 播放/暂停主按钮与进度条的焦点节点。页面经 rootNavigator 推上来时路由的
   /// FocusScope 默认没有聚焦子节点，焦点会落在外层；所以进页面后主动把焦点
@@ -328,23 +338,33 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
     final cover = api?.coverUrl(song.coverId, size: 1600) ?? '';
 
     // 参考版式：左列方封面 + 曲名/歌手 + 进度(FLAC 徽章) + 控制行；右列歌词；
-    // 背景是封面模糊延伸 + 深色 scrim（HeroAmbience）。
+    // 经典版背景是封面模糊延伸 + 深色 scrim（HeroAmbience）；探索版换成全屏
+    // 动态效果（粒子专辑等，左侧效果列表切换；着色器就绪前回退成 HeroAmbience），
+    // 上面再压一层可读性暗角。
     //
     // 两列整体水平居中（`Center` + `IntrinsicWidth` 包住固定宽度的左列和
     // 定宽歌词列），歌词文字内部仍左对齐——一味居中会让长句两端参差。
+    // 探索版左侧留出效果列表的位置（越过 190 宽的切换器，不与其重叠）。
+    final effects = widget.effects;
     return Scaffold(
       backgroundColor: Zc.background,
       body: Stack(fit: StackFit.expand, children: [
-        if (cover.isNotEmpty) HeroAmbience(url: Uri.parse(cover), headers: api?.coverHeaders()),
+        if (effects)
+          MusicEffectStage(coverUrl: cover, headers: api?.coverHeaders(), effect: _effect)
+        else if (cover.isNotEmpty)
+          HeroAmbience(url: Uri.parse(cover), headers: api?.coverHeaders()),
         LayoutBuilder(builder: (context, box) {
+          final leftInset = effects ? 196.0 : 72.0;
+          const rightInset = 72.0;
+          final innerW = math.max(0.0, box.maxWidth - leftInset - rightInset);
           // 封面列宽跟随窗口高度（方图 + 文字 + 进度 + 控制行 ≈ 高 1.35 倍），
           // 但不超过窗口宽度的一半减去间距，避免窄窗口把歌词挤没。
           final available = box.maxHeight - 62; // 上下 padding 32 + 30
-          final maxByWidth = (box.maxWidth - 144 - 64) * 0.5;
+          final maxByWidth = (innerW - 64) * 0.5;
           final columnW = math.min(available / 1.42, maxByWidth).clamp(320.0, 620.0);
-          final lyricsW = math.min(620.0, math.max(360.0, box.maxWidth - columnW - 64 - 144));
+          final lyricsW = math.min(620.0, math.max(360.0, innerW - columnW - 64));
           return Padding(
-            padding: const EdgeInsets.fromLTRB(72, 32, 72, 30),
+            padding: EdgeInsets.fromLTRB(leftInset, 32, rightInset, 30),
             child: Center(
               child: Row(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                 SizedBox(
@@ -424,9 +444,28 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
             ),
           );
         }),
+        // 左侧动效切换列表（仅探索版；贴左缘、垂直居中），内容区左侧已让出位置。
+        if (effects)
+          Positioned(
+            left: 0,
+            top: 0,
+            bottom: 0,
+            child: Center(
+              child: MusicEffectSwitcher(
+                effects: MusicStageEffect.values,
+                selected: _effect,
+                onSelect: _selectEffect,
+              ),
+            ),
+          ),
         _backButton(),
       ]),
     );
+  }
+
+  void _selectEffect(MusicStageEffect effect) {
+    if (effect == _effect || !mounted) return;
+    setState(() => _effect = effect);
   }
 
   // ---- 歌词 ---------------------------------------------------------------
