@@ -80,10 +80,13 @@ jobs:
           fi
           echo "using NDK $ndk_dir"
           export ANDROID_NDK_HOME="$ndk_dir"
-          cargo ndk --platform 23 \
-            --target arm64-v8a --target armeabi-v7a --target x86_64 \
-            --output-dir android/app/src/main/jniLibs \
-            build --release --lib --manifest-path rust/miplay_receiver/Cargo.toml
+          (
+            cd rust/miplay_receiver
+            cargo ndk --platform 23 \
+              --target arm64-v8a --target armeabi-v7a --target x86_64 \
+              --output-dir ../../android/app/src/main/jniLibs \
+              build --release --lib
+          )
           find android/app/src/main/jniLibs -name 'libzerk_miplay.so' -exec ls -lh {} +
 
       # APP_VERSION feeds Release.version, which the update checker compares
