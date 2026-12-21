@@ -90,6 +90,33 @@ final class CastLyricResolver {
     return null;
   }
 
+  /// 只匹配封面：按元数据搜曲库，命中第一首有封面的候选就返回其 1600 封面
+  /// 地址。妙播已经带了内嵌歌词（`mLrc`）时歌词不再查库，但仍用它补封面；
+  /// 不要求候选歌有歌词，找不到/出错返回空串。
+  Future<String> resolveCover(DidlMeta meta) async {
+    final api = this.api;
+    final title = meta.title?.trim() ?? '';
+    if (api == null || title.isEmpty) return '';
+    final artist = meta.artist?.trim() ?? '';
+    final queries = <String>[
+      if (artist.isNotEmpty) '$title $artist',
+      if (artist.isEmpty || '$title $artist' != title) title,
+    ];
+    for (final q in queries) {
+      List<FnMusicSong> songs;
+      try {
+        songs = (await api.search(q)).songs;
+      } catch (_) {
+        continue;
+      }
+      for (final song in rankSongs(songs, meta).take(3)) {
+        final cover = api.coverUrl(song.coverId, size: 1600);
+        if (cover.isNotEmpty) return cover;
+      }
+    }
+    return '';
+  }
+
   /// 按可信度从高到低排出可接受的候选；不像的候选直接丢掉。
   static List<FnMusicSong> rankSongs(List<FnMusicSong> songs, DidlMeta meta) {
     final scored = <(FnMusicSong, double)>[];

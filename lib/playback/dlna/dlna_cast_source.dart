@@ -116,20 +116,33 @@ final class DlnaCastStageSource extends ChangeNotifier implements MusicStageSour
       duration: info.duration,
       isAudio: true,
     );
-    unawaited(CastLyricResolver(api).resolve(meta).then((r) {
+    unawaited(() async {
+      final resolver = CastLyricResolver(api);
+      CastLyrics? r;
+      try {
+        r = await resolver.resolve(meta);
+      } catch (_) {
+        r = null;
+      }
       if (_disposed || gen != _lyricGen) return;
+      var cover = r?.coverUrl ?? '';
+      // 没匹配到歌词（候选歌没歌词）也单独补一张封面：投屏页缺封面比缺歌词显眼。
+      if (cover.isEmpty) {
+        try {
+          cover = await resolver.resolveCover(meta);
+        } catch (_) {
+          cover = '';
+        }
+        if (_disposed || gen != _lyricGen) return;
+      }
       _lyricsLoading = false;
-      if (r != null && !r.isEmpty) {
+      if (r != null) {
         _lyrics = r.lines;
         _plainLyrics = r.plain;
-        _matchedCover = r.coverUrl;
       }
+      _matchedCover = cover;
       notifyListeners();
-    }, onError: (Object _) {
-      if (_disposed || gen != _lyricGen) return;
-      _lyricsLoading = false;
-      notifyListeners();
-    }));
+    }());
   }
 
   @override
@@ -137,7 +150,9 @@ final class DlnaCastStageSource extends ChangeNotifier implements MusicStageSour
     final info = _cast.now.value;
     if (info == null) return null;
     final artwork = info.artwork?.trim() ?? '';
-    final cover = artwork.isNotEmpty ? artwork : _matchedCover;
+    final useArtwork = artwork.isNotEmpty && Uri.tryParse(artwork)?.hasScheme == true;
+    final useMatched = !useArtwork && _matchedCover.isNotEmpty;
+    final cover = useArtwork ? artwork : _matchedCover;
     return StageTrack(
       id: info.uri.toString(),
       title: info.title?.trim() ?? '',
@@ -145,6 +160,9 @@ final class DlnaCastStageSource extends ChangeNotifier implements MusicStageSour
       album: info.album?.trim() ?? '',
       coverUrl: cover,
       coverThumbUrl: cover,
+      // 匹配到的封面在飞牛 NAS 上，请求要带 music-token Cookie，否则 401/403
+      // 只显示占位图标；控制点给的 albumArtURI 是外部的，不带飞牛头。
+      coverHeaders: useMatched ? _api?.coverHeaders() : null,
     );
   }
 

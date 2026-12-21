@@ -1,11 +1,16 @@
 /// 小米妙播音频投屏：数据源映射 + 用探索版播放页展示（不再另画投屏页）。
 library;
 
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:zerk_play/l10n/l10n.dart';
 import 'package:zerk_play/playback/dlna/cast_lyrics.dart';
 import 'package:zerk_play/playback/miplay/miplay_stage_source.dart';
+import 'package:zerk_play/services/fnmusic/fn_music_api.dart';
 import 'package:zerk_play/services/miplay/miplay_service.dart';
 import 'package:zerk_play/services/miplay/miplay_session.dart';
 import 'package:zerk_play/ui/pages/fn_music/fn_music_player_page.dart';
@@ -13,6 +18,52 @@ import 'package:zerk_play/ui/pages/fn_music/music_effect_stage.dart';
 import 'package:zerk_play/ui/pages/fn_music/music_effect_switcher.dart';
 import 'package:zerk_play/ui/pages/fn_music/music_flow_lyrics.dart';
 import 'package:zerk_play/ui/pages/fn_music/music_now_playing_bar.dart';
+
+
+http.Response _ok([Object? data]) => http.Response.bytes(
+      utf8.encode(jsonEncode({'code': 0, 'msg': '', 'data': data})),
+      200,
+      headers: {'content-type': 'application/json; charset=utf-8'},
+    );
+
+FnMusicApi _mockApi({
+  required Map<String, List<Map<String, Object?>>> byQuery,
+  required Map<String, String> lyrics,
+  required List<Uri> requests,
+}) {
+  final client = MockClient((request) async {
+    requests.add(request.url);
+    final path = request.url.path;
+    if (path.endsWith('/search/track')) {
+      final q = request.url.queryParameters['q'] ?? '';
+      final list = byQuery[q] ?? const [];
+      return _ok({'list': list, 'total': list.length});
+    }
+    if (path.contains('/search/')) return _ok({'list': [], 'total': 0});
+    if (path.endsWith('/lyric/list')) {
+      final id = request.url.queryParameters['trackGUID'] ?? '';
+      final content = lyrics[id] ?? '';
+      return _ok({
+        'list': [
+          if (content.isNotEmpty) {'content': content},
+        ],
+      });
+    }
+    return _ok({'list': [], 'total': 0});
+  });
+  return FnMusicApi(baseUrl: 'http://music.test:5666', client: client);
+}
+
+Map<String, Object?> _track(String id, String title, String artist, String album, double duration) => {
+      'guid': id,
+      'title': title,
+      'coverId': 'c_$id',
+      'duration': (duration * 1000).round(),
+      'artists': [
+        {'guid': 'a_$id', 'name': artist},
+      ],
+      'album': {'guid': 'al_$id', 'name': album},
+    };
 
 Future<void> _pump(WidgetTester tester, Widget home) async {
   tester.view.physicalSize = const Size(2560, 1920);
@@ -207,6 +258,79 @@ void main() {
     expect(find.text('夜曲'), findsOneWidget);
     expect(find.text('周杰伦'), findsOneWidget);
     expect(find.text('一群嗜血的蚂蚁\n被腐肉所吸引'), findsOneWidget);
+    await _drain(tester);
+  });
+
+  testWidgets('妙播内嵌歌词时仍按元数据匹配、补上飞牛封面并带 Cookie 头', (tester) async {
+    final requests = <Uri>[];
+    final api = _mockApi(
+      byQuery: {
+        '晴天 周杰伦': [_track('t1', '晴天', '周杰伦', '叶惠美', 269)],
+      },
+      lyrics: {'t1': '[00:00.00]库里的歌词'},
+      requests: requests,
+    );
+    api.token = 'tok456';
+    final service = MiplayService();
+    addTearDown(service.dispose);
+    service.session.value = const MiplaySession(
+      title: '晴天',
+      artist: '周杰伦',
+      album: '叶惠美',
+      lyrics: '[00:00.00]手机内嵌歌词',
+      durationMs: 269000,
+      playing: true,
+    );
+    final source = MiplayStageSource(service: service, api: api);
+    addTearDown(() {
+      source.dispose();
+      api.close();
+    });
+    await _pump(tester, const SizedBox.shrink());
+
+    // 等匹配封面的异步请求完成。
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 100));
+
+    // 歌词保留手机内嵌的那份。
+    expect(source.lyrics.single.text, '手机内嵌歌词');
+    final track = source.track!;
+    expect(track.coverUrl, contains('/api/v1/static/cover'));
+    expect(track.coverUrl, contains('size=1600'));
+    expect(track.coverHeaders?['Cookie'], 'music-token=tok456');
+    expect(requests.any((u) => u.path.endsWith('/search/track')), isTrue);
+    await _drain(tester);
+  });
+
+  testWidgets('妙播手机推了 artwork 时用它且不带飞牛 Cookie 头', (tester) async {
+    final requests = <Uri>[];
+    final api = _mockApi(
+      byQuery: {
+        '晴天 周杰伦': [_track('t1', '晴天', '周杰伦', '叶惠美', 269)],
+      },
+      lyrics: {'t1': ''},
+      requests: requests,
+    );
+    api.token = 'tok456';
+    final service = MiplayService();
+    addTearDown(service.dispose);
+    service.session.value = const MiplaySession(
+      title: '晴天',
+      artist: '周杰伦',
+      artwork: 'http://192.168.1.5/cover.jpg',
+      lyrics: '[00:00.00]手机内嵌歌词',
+      playing: true,
+    );
+    final source = MiplayStageSource(service: service, api: api);
+    addTearDown(() {
+      source.dispose();
+      api.close();
+    });
+    await _pump(tester, const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 100));
+    final track = source.track!;
+    expect(track.coverUrl, 'http://192.168.1.5/cover.jpg');
+    expect(track.coverHeaders, isNull);
     await _drain(tester);
   });
 }

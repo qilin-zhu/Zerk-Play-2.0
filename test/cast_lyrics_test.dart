@@ -26,6 +26,7 @@ FnMusicSong _song(
     mapFnMusicSong({
       'guid': id,
       'title': title,
+      'coverId': 'c_$id',
       'duration': (duration * 1000).round(),
       'artists': [
         {'guid': 'a_$id', 'name': artist},
@@ -75,6 +76,7 @@ FnMusicApi _api({
 Map<String, Object?> _json(FnMusicSong s) => {
       'guid': s.id,
       'title': s.title,
+      'coverId': s.coverId,
       'duration': (s.duration * 1000).round(),
       'artists': [
         {'guid': s.artistId, 'name': s.artist},
@@ -223,6 +225,21 @@ void main() {
       final ok = _api(search: (q) => [_json(t1)]);
       expect(await CastLyricResolver(ok).resolve(const DidlMeta()), isNull);
       ok.close();
+    });
+
+    test('resolveCover 只取封面：候选歌没歌词也返回封面；找不到/无 api 返回空串', () async {
+      final t1 = _song('t1', '晴天', '周杰伦');
+      final api = _api(search: (q) => q == '晴天 周杰伦' ? [_json(t1)] : const []);
+      final cover = await CastLyricResolver(api).resolveCover(_meta('晴天', artist: '周杰伦'));
+      expect(cover, contains('/api/v1/static/cover'));
+      expect(cover, contains('size=1600'));
+      final other = _song('t9', '七里香', '周杰伦');
+      final none = _api(search: (q) => [_json(other)]);
+      expect(await CastLyricResolver(none).resolveCover(_meta('晴天', artist: '周杰伦')), '');
+      expect(await CastLyricResolver(null).resolveCover(_meta('晴天', artist: '周杰伦')), '');
+      expect(await CastLyricResolver(api).resolveCover(const DidlMeta()), '');
+      api.close();
+      none.close();
     });
   });
 }

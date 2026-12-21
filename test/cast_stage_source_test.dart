@@ -29,6 +29,7 @@ http.Response _ok([Object? data]) => http.Response.bytes(
 Map<String, Object?> _track(String id, String title, String artist, String album, double duration) => {
       'guid': id,
       'title': title,
+      'coverId': 'c_$id',
       'duration': (duration * 1000).round(),
       'artists': [
         {'guid': 'a_$id', 'name': artist},
@@ -237,5 +238,77 @@ void main() {
     expect(find.byType(MusicEffectSwitcher), findsOneWidget);
     expect(find.text('夜曲'), findsOneWidget);
     await _drain(tester, fresh);
+  });
+
+  testWidgets('DLNA 音频投屏：飞牛匹配封面带 Cookie 头；候选歌没歌词也能单独补封面', (tester) async {
+    final requests = <Uri>[];
+    final api = _mockApi(
+      byQuery: {
+        '晴天 周杰伦': [_track('t1', '晴天', '周杰伦', '叶惠美', 269)],
+      },
+      lyrics: {'t1': ''},
+      requests: requests,
+    );
+    api.token = 'tok123';
+    final cast = DlnaCast(acceptInvalidCertificates: false);
+    addTearDown(() async {
+      await cast.dispose();
+      api.close();
+    });
+    cast.now.value = DlnaCastInfo(
+      uri: Uri.parse('http://192.168.1.9/music/song.mp3'),
+      title: '晴天',
+      artist: '周杰伦',
+      album: '叶惠美',
+      duration: const Duration(minutes: 4, seconds: 29),
+      isAudio: true,
+    );
+    final source = DlnaCastStageSource(cast: cast, api: api);
+    addTearDown(source.dispose);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump(const Duration(milliseconds: 50));
+
+    final track = source.track!;
+    expect(track.coverUrl, contains('/api/v1/static/cover'));
+    expect(track.coverUrl, contains('size=1600'));
+    expect(track.coverHeaders?['Cookie'], 'music-token=tok123',
+        reason: '飞牛封面接口要 music-token Cookie，否则 401/403 不显示');
+    expect(source.lyrics, isEmpty);
+    expect(source.lyricsLoading, isFalse);
+    expect(
+      requests.where((u) => u.path.endsWith('/search/track')),
+      isNotEmpty,
+    );
+  });
+
+  testWidgets('DLNA 音频投屏：DIDL 自带封面时不带飞牛 Cookie 头', (tester) async {
+    final api = _mockApi(
+      byQuery: {
+        '晴天 周杰伦': [_track('t1', '晴天', '周杰伦', '叶惠美', 269)],
+      },
+      lyrics: {'t1': '[00:00.00]第一句'},
+      requests: [],
+    );
+    api.token = 'tok123';
+    final cast = DlnaCast(acceptInvalidCertificates: false);
+    addTearDown(() async {
+      await cast.dispose();
+      api.close();
+    });
+    cast.now.value = DlnaCastInfo(
+      uri: Uri.parse('http://192.168.1.9/music/song.mp3'),
+      title: '晴天',
+      artist: '周杰伦',
+      album: '叶惠美',
+      duration: const Duration(minutes: 4, seconds: 29),
+      isAudio: true,
+      artwork: 'http://192.168.1.2/art.jpg',
+    );
+    final source = DlnaCastStageSource(cast: cast, api: api);
+    addTearDown(source.dispose);
+    await tester.pump(const Duration(milliseconds: 50));
+    final track = source.track!;
+    expect(track.coverUrl, 'http://192.168.1.2/art.jpg');
+    expect(track.coverHeaders, isNull);
   });
 }

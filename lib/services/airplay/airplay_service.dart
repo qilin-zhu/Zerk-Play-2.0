@@ -1,0 +1,360 @@
+/// AirPlay 1 / AirPlay 2 接收端：按设置启停原生接收器、把事件流聚合成会话
+/// 状态，并负责投屏画面的进出。
+///
+/// 与 [MiplayService] 同构：手机/电脑选这台设备投音频后，原生库收流、解码、
+/// 直接出声卡并把歌名/封面/进度推上来；画面复用探索版音乐播放页
+/// （[FnMusicPlayerPage]），效果按历史播放样式恢复。AirPlay 协议是发送端
+/// 主导（暂停/跳转都在手机侧），这里只做展示，没有回推控制。
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/widgets.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../app/app_settings.dart';
+import '../../core/host.dart';
+import '../../core/log/app_log.dart';
+import '../../playback/airplay/airplay_stage_source.dart';
+import '../../playback/playback_bus.dart';
+import '../../ui/core/playback_launcher.dart';
+import '../../ui/core/navigation.dart';
+import '../../ui/pages/fn_music/fn_music_player_page.dart';
+import '../dlna/multicast_lock.dart';
+import '../fnmusic/fn_music_api.dart';
+import 'airplay_ffi.dart';
+import 'airplay_session.dart';
+
+final class AirplayService {
+  AirplayService({this.music});
+
+  /// 取当前飞牛音乐接口（没配置/未登录返回 null）；按元数据匹配歌词与封面。
+  final FnMusicApi? Function()? music;
+
+  static const _deviceKey = 'airplay.deviceId';
+
+  late final AirplayNative? _native = AirplayNative.open();
+  final _multicast = MulticastLock();
+
+  Timer? _poll;
+  Route<void>? _route;
+  bool _applying = false;
+  bool _pushing = false;
+  bool _pageDismissed = false;
+  String _runningName = '';
+  String _protocol = '';
+  AirplaySession? _current;
+
+  /// 封面转出用的本地 HTTP 服务（NetImage 只认 http URL）。
+  HttpServer? _server;
+  String _artworkPath = '';
+  String _artworkType = 'image/jpeg';
+  int _artworkSeq = 0;
+
+  /// 设置页用它显示「有没有起来、地址在哪、失败原因」。
+  final status = ValueNotifier<AirplayStatus>(const AirplayStatus());
+
+  /// 投屏页用它刷新当前歌曲、封面、进度与暂停状态；null 表示没有会话。
+  final session = ValueNotifier<AirplaySession?>(null);
+
+  bool get running => _native != null && _runningName.isNotEmpty;
+
+  Future<void> apply(AppSettings settings) async {
+    if (_applying) return;
+    _applying = true;
+    try {
+      if (!settings.airplayEnabled || (!Host.isAndroid && !Host.isWindows)) {
+        await _shutdown();
+        return;
+      }
+      final name = settings.dlnaDeviceName.trim();
+      final resolved = name.isEmpty ? '${Platform.localHostname} · Zerk Play' : name;
+      if (running && _runningName == resolved) return;
+      await _shutdown();
+      final native = _native;
+      if (native == null) {
+        _log('缺少原生组件 zerk_airplay');
+        status.value = const AirplayStatus(error: 'missing native');
+        return;
+      }
+      await _multicast.acquire();
+      try {
+        await _ensureServer();
+        final prefs = await SharedPreferences.getInstance();
+        var deviceId = prefs.getString(_deviceKey) ?? '';
+        if (deviceId.isEmpty) {
+          deviceId = const Uuid().v4();
+          await prefs.setString(_deviceKey, deviceId);
+        }
+        final support = await getApplicationSupportDirectory();
+        final temp = await getTemporaryDirectory();
+        final config = jsonEncode({
+          'name': resolved,
+          'device_id': deviceId,
+          'artwork_dir': p.join(temp.path, 'zerk_play_airplay'),
+          'identity_path': p.join(support.path, 'airplay_identity'),
+          'port1': 5000,
+          'port2': 7000,
+        });
+        final error = native.start(config);
+        if (error != null) {
+          _log('启动失败：$error');
+          native.stop();
+          await _multicast.release();
+          status.value = AirplayStatus(error: error);
+          return;
+        }
+      } catch (e) {
+        _log('启动异常：$e');
+        native.stop();
+        await _multicast.release();
+        status.value = AirplayStatus(error: '$e');
+        return;
+      }
+      _runningName = resolved;
+      status.value = AirplayStatus(running: true, name: resolved);
+      _poll = Timer.periodic(const Duration(milliseconds: 50), (_) => _drainEvents());
+      _log('设备「$resolved」已上线（AirPlay 1 + AirPlay 2）');
+    } finally {
+      _applying = false;
+    }
+  }
+
+  Future<void> _ensureServer() async {
+    if (_server != null) return;
+    try {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      _server = server;
+      server.listen((request) async {
+        try {
+          if (request.uri.path == '/cover' && _artworkPath.isNotEmpty) {
+            final bytes = await File(_artworkPath).readAsBytes();
+            request.response
+              ..statusCode = HttpStatus.ok
+              ..headers.contentType = ContentType.parse(_artworkType)
+              ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
+              ..add(bytes);
+          } else {
+            request.response.statusCode = HttpStatus.notFound;
+          }
+        } catch (_) {
+          request.response.statusCode = HttpStatus.notFound;
+        }
+        try {
+          await request.response.close();
+        } catch (_) {}
+      });
+    } catch (e) {
+      _log('封面服务启动失败：$e');
+    }
+  }
+
+  String _coverUrl() {
+    final server = _server;
+    if (server == null || _artworkPath.isEmpty) return '';
+    return 'http://127.0.0.1:${server.port}/cover?v=$_artworkSeq';
+  }
+
+  void _drainEvents() {
+    final native = _native;
+    if (native == null) return;
+    for (var i = 0; i < 128; i++) {
+      final raw = native.pollEvent();
+      if (raw == null) break;
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) _onEvent(decoded);
+      } on Object catch (e) {
+        _log('事件解析失败：$e');
+      }
+    }
+  }
+
+  void _onEvent(Map<String, dynamic> e) {
+    final kind = jsonText(e['event']);
+    switch (kind) {
+      case 'ready':
+        status.value = AirplayStatus(
+          running: true,
+          name: _runningName,
+          address: jsonText(e['address']),
+          port1: jsonInt(e['port1']) ?? 0,
+          port2: jsonInt(e['port2']) ?? 0,
+        );
+      case 'session_started':
+        _protocol = jsonText(e['protocol']);
+        _pageDismissed = false;
+        final cur = _current ?? const AirplaySession();
+        _setSession(cur.copyWith(protocol: _protocol, paused: false, active: true));
+      case 'metadata':
+        _onMetadata(e);
+      case 'artwork':
+        _onArtwork(e);
+      case 'progress':
+        final cur = _current;
+        if (cur == null) break;
+        final elapsed = jsonInt(e['elapsed_ms']);
+        final dur = jsonInt(e['duration_ms']) ?? 0;
+        _setSession(cur.copyWith(
+          positionMs: elapsed != null && elapsed >= 0 ? elapsed : cur.positionMs,
+          durationMs: dur > 0 ? dur : cur.durationMs,
+        ));
+      case 'paused':
+        final cur = _current;
+        if (cur == null) break;
+        final paused = e['paused'] == true;
+        _setSession(cur.copyWith(paused: paused));
+        if (!paused) {
+          _pageDismissed = false;
+          unawaited(_ensurePage());
+        }
+      case 'flushed':
+        break;
+      case 'session_ended':
+        _endSession();
+      case 'volume':
+        break;
+      case 'error':
+        final message = jsonText(e['message']);
+        _log('错误：${message.isEmpty ? e : message}');
+    }
+  }
+
+  void _onMetadata(Map<String, dynamic> e) {
+    final title = jsonText(e['title']);
+    final artist = jsonText(e['artist']);
+    final album = jsonText(e['album']);
+    final cur = _current ?? AirplaySession(protocol: _protocol);
+    final changed = cur.hasMedia && (title != cur.title || artist != cur.artist || album != cur.album);
+    if (changed) _artworkPath = '';
+    final next = cur.copyWith(
+      title: title,
+      artist: artist,
+      album: album,
+      artworkUrl: changed ? '' : cur.artworkUrl,
+      positionMs: changed ? 0 : cur.positionMs,
+      durationMs: changed ? 0 : cur.durationMs,
+    );
+    _setSession(next);
+    if (next.hasMedia && !next.paused) {
+      _pageDismissed = false;
+      unawaited(_ensurePage());
+    }
+  }
+
+  void _onArtwork(Map<String, dynamic> e) {
+    final path = jsonText(e['path']);
+    final type = jsonText(e['content_type']);
+    final seq = jsonInt(e['seq']) ?? 0;
+    _artworkSeq = seq;
+    _artworkPath = path;
+    if (type.isNotEmpty && !type.toLowerCase().startsWith('image/none')) _artworkType = type;
+    final cur = _current;
+    if (cur == null) return;
+    _setSession(cur.copyWith(artworkUrl: _coverUrl()));
+  }
+
+  void _setSession(AirplaySession next) {
+    _current = next;
+    session.value = next;
+  }
+
+  void _endSession() {
+    _current = null;
+    _protocol = '';
+    _artworkPath = '';
+    session.value = null;
+    _pageDismissed = false;
+    _popPage();
+  }
+
+  Future<void> _ensurePage() async {
+    if (_route != null || _pushing || _pageDismissed) return;
+    final info = _current;
+    if (info == null || !info.hasMedia) return;
+    _pushing = true;
+    try {
+      if (playbackActive) {
+        PlaybackBus.stop();
+        for (var i = 0; i < 40 && playbackActive; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+      }
+      if (_route != null || _current == null || _pageDismissed) return;
+      final nav = DoubleBack.navigator?.currentState;
+      if (nav == null) {
+        _log('还没有 Navigator，投屏画面无法显示');
+        return;
+      }
+      final api = music?.call();
+      final castMusic = api != null && (api.token ?? '').isNotEmpty ? api : null;
+      final source = AirplayStageSource(service: this, api: castMusic);
+      final route = PageRouteBuilder<void>(
+        settings: const RouteSettings(name: 'airplay/cast'),
+        opaque: true,
+        transitionDuration: const Duration(milliseconds: 220),
+        pageBuilder: (context, animation, secondary) => FnMusicPlayerPage(
+          effects: true,
+          source: source,
+          disposeSource: true,
+        ),
+        transitionsBuilder: (context, animation, secondary, child) => FadeTransition(opacity: animation, child: child),
+      );
+      _route = route;
+      unawaited(nav.push(route).then((_) {
+        if (!identical(_route, route)) return;
+        _route = null;
+        if (_current != null && !_pageDismissed) exitSession();
+      }));
+    } finally {
+      _pushing = false;
+    }
+  }
+
+  /// 用户按返回：只收起投屏页，接收器继续待机（发送端还在放）。
+  void exitSession() {
+    if (_route == null && _current == null) return;
+    _pageDismissed = true;
+    _popPage();
+  }
+
+  void _popPage() {
+    final route = _route;
+    _route = null;
+    if (route == null) return;
+    final nav = DoubleBack.navigator?.currentState;
+    if (nav == null) return;
+    if (route.isActive) nav.removeRoute(route);
+  }
+
+  Future<void> _shutdown() async {
+    _poll?.cancel();
+    _poll = null;
+    final hadRunning = _native != null && _runningName.isNotEmpty;
+    _native?.stop();
+    await _multicast.release();
+    _runningName = '';
+    _protocol = '';
+    _current = null;
+    _artworkPath = '';
+    _pageDismissed = false;
+    session.value = null;
+    _popPage();
+    if (hadRunning || status.value.running || status.value.error != null) {
+      status.value = const AirplayStatus();
+    }
+  }
+
+  Future<void> dispose() async {
+    await _shutdown();
+    await _server?.close(force: true);
+    _server = null;
+  }
+
+  void _log(String message) => AppLog.write('[airplay] $message');
+}

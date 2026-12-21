@@ -1,0 +1,713 @@
+//! Zerk Play 的 AirPlay 1 / AirPlay 2 音频接收 FFI 包装。
+//!
+//! 协议实现来自两个可嵌入的 Rust 库：
+//!   - `openairplay1`（0.3，MIT）：AirPlay 1 / RAOP，iPhone / Mac / iTunes 的
+//!     `_raop._tcp` 发现、RTSP 握手、ALAC 解码；
+//!   - `openairplay2`（0.5，MIT）：AirPlay 2，`_airplay._tcp` 发现、瞬时配对、
+//!     加密控制通道、AAC-LC 解码、暂停/继续/跳转。
+//!
+//! 两个库只负责「网络 → PCM + 事件」，声卡输出（[audio]）和 mDNS 公告
+//! （`mdns-sd`：Windows / Android 都没有 Avahi）由这里补上。
+//!
+//! FFI 约定（Dart 侧 `lib/services/airplay/airplay_ffi.dart` 对应）：
+//!   - `zerk_airplay_start(json)`：返回 NULL 表示成功，否则是 `malloc` 出来的
+//!     UTF-8 错误文本（用 `zerk_airplay_free_string` 释放）。
+//!   - `zerk_airplay_poll_event()`：取一条事件 JSON，没有事件返回 NULL；返回的
+//!     字符串同样用 `zerk_airplay_free_string` 释放。
+//!   - `zerk_airplay_stop()`：停止两个接收器并撤回 mDNS 公告（幂等）。
+//!
+//! 事件（JSON，`protocol` 区分 `airplay1` / `airplay2`）：
+//!   `ready`、`session_started`、`metadata`、`artwork`、`progress`、`paused`、
+//!   `flushed`、`volume`、`session_ended`、`error`。
+
+mod audio;
+
+use audio::{AudioOutput, Sink1, Sink2};
+use mdns_sd::{ServiceDaemon, ServiceInfo};
+use openairplay1::{Event as Event1, Receiver as Receiver1};
+use openairplay2::{Event as Event2, Receiver as Receiver2};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::ffi::{CStr, CString};
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::os::raw::c_char;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::thread;
+use std::time::Duration;
+
+struct ActiveReceivers {
+    runtime: Option<tokio::runtime::Runtime>,
+    mdns: Option<ServiceDaemon>,
+}
+
+fn slot() -> &'static Mutex<Option<ActiveReceivers>> {
+    static SLOT: OnceLock<Mutex<Option<ActiveReceivers>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn lock_slot() -> MutexGuard<'static, Option<ActiveReceivers>> {
+    slot().lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn event_queue() -> &'static Mutex<std::collections::VecDeque<String>> {
+    static QUEUE: OnceLock<Mutex<std::collections::VecDeque<String>>> = OnceLock::new();
+    QUEUE.get_or_init(|| Mutex::new(std::collections::VecDeque::new()))
+}
+
+fn lock_queue() -> MutexGuard<'static, std::collections::VecDeque<String>> {
+    event_queue().lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 事件队列上限：Dart 侧没在轮询（应用暂停/退出中）时不能让进度事件把内存堆满。
+const MAX_QUEUED_EVENTS: usize = 512;
+
+fn enqueue_event(text: String) {
+    let mut queue = lock_queue();
+    if queue.len() >= MAX_QUEUED_EVENTS {
+        queue.pop_front();
+    }
+    queue.push_back(text);
+}
+
+fn clear_events() {
+    lock_queue().clear();
+}
+
+fn enqueue_json(value: Value) {
+    if let Ok(text) = serde_json::to_string(&value) {
+        enqueue_event(text);
+    }
+}
+
+fn enqueue_error(protocol: &str, message: &str) {
+    enqueue_json(json!({
+        "event": "error",
+        "protocol": protocol,
+        "message": message,
+    }));
+}
+
+fn to_c_string(message: impl Into<String>) -> *mut c_char {
+    let text = message.into();
+    let cleaned: String = text.chars().filter(|c| *c != '\0').collect();
+    CString::new(cleaned)
+        .unwrap_or_else(|_| CString::new("unknown error").expect("static"))
+        .into_raw()
+}
+
+fn stop_active() {
+    clear_events();
+    let previous = lock_slot().take();
+    if let Some(mut active) = previous {
+        if let Some(mdns) = active.mdns.take() {
+            let _ = mdns.shutdown();
+        }
+        if let Some(runtime) = active.runtime.take() {
+            runtime.shutdown_timeout(Duration::from_millis(300));
+        }
+        // 两个接收器都在后台任务里持有监听套接字，退出后再等一拍释放端口，
+        // 否则紧接着的重启会撞上 Address already in use。
+        thread::sleep(Duration::from_millis(150));
+    }
+}
+
+fn cstr_to_string(ptr: *const c_char) -> Result<String, String> {
+    if ptr.is_null() {
+        return Err("空字符串指针".to_owned());
+    }
+    // SAFETY: 调用方保证传进来的是以 NUL 结尾的 UTF-8 字符串。
+    let text = unsafe { CStr::from_ptr(ptr) };
+    text.to_str()
+        .map(|value| value.to_owned())
+        .map_err(|_| "字符串不是合法 UTF-8".to_owned())
+}
+
+fn json_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
+fn is_private_lan(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168)
+}
+
+fn classify_interface(name: &str) -> &'static str {
+    let lower = name.to_ascii_lowercase();
+    let virtual_like = lower.contains("vethernet")
+        || lower.contains("vmware")
+        || lower.contains("virtualbox")
+        || lower.contains("virtual")
+        || lower.contains("hyper-v")
+        || lower.contains("wsl")
+        || lower.contains("docker")
+        || lower.contains("veth")
+        || lower.contains("br-")
+        || lower.contains("loopback")
+        || lower.starts_with("tap")
+        || lower.starts_with("tun")
+        || lower.starts_with("wg")
+        || lower.contains("tailscale")
+        || lower.contains("zerotier")
+        || lower.contains("bluetooth");
+    if virtual_like || lower == "lo" || lower.starts_with("lo:") {
+        "virtual"
+    } else if lower.contains("wlan")
+        || lower.contains("wifi")
+        || lower.contains("wi-fi")
+        || lower.starts_with("wl")
+    {
+        "wifi"
+    } else if lower.contains("ethernet")
+        || lower.contains("以太网")
+        || lower.starts_with("eth")
+        || lower.starts_with("lan")
+        || ((lower.starts_with("en") || lower.starts_with("本地连接")) && !lower.starts_with("en0"))
+    {
+        "ethernet"
+    } else {
+        "other"
+    }
+}
+
+fn default_route_ipv4() -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(223, 5, 5, 5), 80)).ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
+        _ => None,
+    }
+}
+
+fn select_local_ipv4(preferred: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
+    let mut candidates: Vec<(String, Ipv4Addr)> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|interface| match interface.ip() {
+            IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() => {
+                Some((interface.name, ip))
+            }
+            _ => None,
+        })
+        .collect();
+    if let Some(ip) = preferred {
+        if candidates.iter().any(|(_, address)| *address == ip) {
+            return Some(ip);
+        }
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    let route_ip = default_route_ipv4();
+    candidates.sort_by_key(|(name, ip)| {
+        let class = classify_interface(name);
+        let physical = class != "virtual";
+        let private = is_private_lan(*ip);
+        let route = route_ip == Some(*ip);
+        let kind_rank = match class {
+            "ethernet" => 3u8,
+            "wifi" => 2,
+            "other" => 1,
+            _ => 0,
+        };
+        (physical, private, route, kind_rank, u32::from(*ip))
+    });
+    Some(candidates.pop().expect("checked non-empty").1)
+}
+
+/// 两个 AirPlay 服务共用同一个设备 MAC（AirPlay 1 写进 `_raop._tcp` 服务名
+/// 并参与 Apple-Challenge 签名，AirPlay 2 作为 `deviceid`）——由持久化的
+/// 设备 ID 派生，保证每次启动都是同一台设备。
+fn derive_mac(device_id: &str) -> [u8; 6] {
+    let digest = Sha256::digest(format!("zerk-airplay-hardware:{device_id}").as_bytes());
+    let mut mac = [0u8; 6];
+    mac.copy_from_slice(&digest[..6]);
+    mac[0] = (mac[0] | 0x02) & 0xfe;
+    if mac.iter().all(|byte| *byte == 0) {
+        mac[5] = 1;
+    }
+    mac
+}
+
+fn mac_hex(mac: [u8; 6]) -> String {
+    mac.iter().map(|byte| format!("{byte:02X}")).collect()
+}
+
+#[derive(Debug)]
+struct StartConfig {
+    name: String,
+    device_id: String,
+    artwork_dir: PathBuf,
+    identity_path: PathBuf,
+    port1: u16,
+    port2: u16,
+    airplay1: bool,
+    airplay2: bool,
+    local_ip: Option<Ipv4Addr>,
+}
+
+fn parse_start_config(raw: &str) -> Result<StartConfig, String> {
+    let value: Value = serde_json::from_str(raw).map_err(|error| format!("配置不是合法 JSON：{error}"))?;
+    let name = json_str(&value, "name").unwrap_or("Zerk Play").to_owned();
+    let device_id = json_str(&value, "device_id")
+        .ok_or_else(|| "缺少设备身份 device_id".to_owned())?
+        .to_owned();
+    let artwork_dir = json_str(&value, "artwork_dir")
+        .ok_or_else(|| "缺少封面缓存目录 artwork_dir".to_owned())?;
+    let identity_path = json_str(&value, "identity_path")
+        .ok_or_else(|| "缺少 AirPlay 2 身份文件路径 identity_path".to_owned())?;
+    let port1 = match value.get("port1").and_then(Value::as_u64) {
+        Some(port) if (1..=65535).contains(&port) => port as u16,
+        Some(port) => return Err(format!("port1 超出端口范围：{port}")),
+        None => 5000,
+    };
+    let port2 = match value.get("port2").and_then(Value::as_u64) {
+        Some(port) if (1..=65535).contains(&port) => port as u16,
+        Some(port) => return Err(format!("port2 超出端口范围：{port}")),
+        None => 7000,
+    };
+    if port1 == port2 {
+        return Err("port1 与 port2 不能相同".to_owned());
+    }
+    let airplay1 = value.get("airplay1").and_then(Value::as_bool).unwrap_or(true);
+    let airplay2 = value.get("airplay2").and_then(Value::as_bool).unwrap_or(true);
+    if !airplay1 && !airplay2 {
+        return Err("AirPlay 1 与 AirPlay 2 至少要启用一个".to_owned());
+    }
+    let local_ip = match json_str(&value, "local_ip") {
+        Some(text) => Some(
+            text.parse::<Ipv4Addr>()
+                .map_err(|error| format!("local_ip 不是合法 IPv4：{error}"))?,
+        ),
+        None => None,
+    };
+    Ok(StartConfig {
+        name,
+        device_id,
+        artwork_dir: PathBuf::from(artwork_dir),
+        identity_path: PathBuf::from(identity_path),
+        port1,
+        port2,
+        airplay1,
+        airplay2,
+        local_ip,
+    })
+}
+
+fn txt_properties(records: Vec<String>) -> HashMap<String, String> {
+    records
+        .into_iter()
+        .filter_map(|record| {
+            let (key, value) = record.split_once('=')?;
+            Some((key.trim().to_owned(), value.to_owned()))
+        })
+        .collect()
+}
+
+fn host_label(name: &str, mac: [u8; 6]) -> String {
+    let mut label = String::new();
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            label.push(ch.to_ascii_lowercase());
+        } else if !label.ends_with('-') && !label.is_empty() {
+            label.push('-');
+        }
+        if label.len() >= 24 {
+            break;
+        }
+    }
+    while label.ends_with('-') {
+        label.pop();
+    }
+    if label.is_empty() {
+        label = "zerk-play".to_owned();
+    }
+    format!("{label}-{}", &mac_hex(mac)[6..].to_ascii_lowercase())
+}
+
+fn register_service(
+    mdns: &ServiceDaemon,
+    service_type: &str,
+    instance: &str,
+    host: &str,
+    ip: Ipv4Addr,
+    port: u16,
+    txt: Vec<String>,
+) -> Result<(), String> {
+    let info = ServiceInfo::new(
+        service_type,
+        instance,
+        host,
+        ip.to_string().as_str(),
+        port,
+        txt_properties(txt),
+    )
+    .map_err(|error| format!("构建 mDNS 服务记录失败（{service_type} / {instance}）：{error}"))?;
+    mdns.register(info)
+        .map_err(|error| format!("注册 mDNS 服务失败（{service_type} / {instance}）：{error}"))
+}
+
+static ARTWORK_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 把发送端推来的封面临时落盘，返回给 Dart 的本地封面服务去读；空数据或
+/// `image/none` 表示清除封面。
+fn store_artwork(dir: &Path, content_type: &str, data: &[u8]) -> (String, u64) {
+    let seq = ARTWORK_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    if data.is_empty() || content_type.eq_ignore_ascii_case("image/none") {
+        return (String::new(), seq);
+    }
+    let _ = std::fs::create_dir_all(dir);
+    let path = dir.join("airplay_cover");
+    match std::fs::write(&path, data) {
+        Ok(()) => (path.to_string_lossy().into_owned(), seq),
+        Err(_) => (String::new(), seq),
+    }
+}
+
+fn json_str_value(value: Option<String>) -> String {
+    value.unwrap_or_default()
+}
+
+fn forward_event1(event: Event1, artwork_dir: &Path) {
+    let payload = match event {
+        Event1::SessionStarted { rate, channels, peer } => json!({
+            "event": "session_started",
+            "protocol": "airplay1",
+            "rate": rate,
+            "channels": channels,
+            "peer": peer.to_string(),
+        }),
+        Event1::Volume { db } => json!({
+            "event": "volume",
+            "protocol": "airplay1",
+            "db": db,
+        }),
+        Event1::Metadata { title, artist, album } => json!({
+            "event": "metadata",
+            "protocol": "airplay1",
+            "title": json_str_value(title),
+            "artist": json_str_value(artist),
+            "album": json_str_value(album),
+        }),
+        Event1::Artwork { content_type, data } => {
+            let (path, seq) = store_artwork(artwork_dir, &content_type, &data);
+            json!({
+                "event": "artwork",
+                "protocol": "airplay1",
+                "content_type": content_type,
+                "path": path,
+                "seq": seq,
+            })
+        }
+        Event1::Progress { elapsed, duration } => json!({
+            "event": "progress",
+            "protocol": "airplay1",
+            "elapsed_ms": elapsed.as_millis() as u64,
+            "duration_ms": duration.as_millis() as u64,
+        }),
+        Event1::Flushed => json!({
+            "event": "flushed",
+            "protocol": "airplay1",
+        }),
+        Event1::SessionEnded => json!({
+            "event": "session_ended",
+            "protocol": "airplay1",
+        }),
+        _ => return,
+    };
+    enqueue_json(payload);
+}
+
+fn forward_event2(event: Event2, artwork_dir: &Path) {
+    let payload = match event {
+        Event2::SessionStarted { rate, channels, peer } => json!({
+            "event": "session_started",
+            "protocol": "airplay2",
+            "rate": rate,
+            "channels": channels,
+            "peer": peer.to_string(),
+        }),
+        Event2::Volume { db } => json!({
+            "event": "volume",
+            "protocol": "airplay2",
+            "db": db,
+        }),
+        Event2::Metadata { title, artist, album } => json!({
+            "event": "metadata",
+            "protocol": "airplay2",
+            "title": json_str_value(title),
+            "artist": json_str_value(artist),
+            "album": json_str_value(album),
+        }),
+        Event2::Artwork { content_type, data } => {
+            let (path, seq) = store_artwork(artwork_dir, &content_type, &data);
+            json!({
+                "event": "artwork",
+                "protocol": "airplay2",
+                "content_type": content_type,
+                "path": path,
+                "seq": seq,
+            })
+        }
+        Event2::Progress { elapsed, duration } => json!({
+            "event": "progress",
+            "protocol": "airplay2",
+            "elapsed_ms": elapsed.as_millis() as u64,
+            "duration_ms": duration.as_millis() as u64,
+        }),
+        Event2::Paused(paused) => json!({
+            "event": "paused",
+            "protocol": "airplay2",
+            "paused": paused,
+        }),
+        Event2::Flushed => json!({
+            "event": "flushed",
+            "protocol": "airplay2",
+        }),
+        Event2::SessionEnded => json!({
+            "event": "session_ended",
+            "protocol": "airplay2",
+        }),
+        _ => return,
+    };
+    enqueue_json(payload);
+}
+
+/// 启动 AirPlay 1 / AirPlay 2 接收器。成功返回 NULL；失败返回需要释放的错误字符串。
+#[no_mangle]
+pub extern "C" fn zerk_airplay_start(config_json: *const c_char) -> *mut c_char {
+    let result = (|| -> Result<(), String> {
+        let raw = cstr_to_string(config_json)?;
+        let config = parse_start_config(&raw)?;
+        stop_active();
+
+        let ip = select_local_ipv4(config.local_ip)
+            .ok_or_else(|| "没有找到可用的局域网 IPv4 地址".to_owned())?;
+        let mac = derive_mac(&config.device_id);
+        std::fs::create_dir_all(&config.artwork_dir)
+            .map_err(|error| format!("创建封面缓存目录失败：{error}"))?;
+
+        let mdns = ServiceDaemon::new().map_err(|error| format!("启动 mDNS 服务失败：{error}"))?;
+        let host = format!("{}.local.", host_label(&config.name, mac));
+        let artwork_dir = Arc::new(config.artwork_dir.clone());
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("zerk-airplay")
+            .enable_all()
+            .build()
+            .map_err(|error| format!("创建异步运行时失败：{error}"))?;
+
+        let mut started = false;
+        if config.airplay1 {
+            let receiver = Receiver1::builder()
+                .name(config.name.clone())
+                .port(config.port1)
+                .mac(mac)
+                .advertise(false)
+                .build()
+                .map_err(|error| format!("构建 AirPlay 1 接收器失败：{error}"))?;
+            let service_name = receiver.config().service_name();
+            register_service(
+                &mdns,
+                "_raop._tcp.local.",
+                &service_name,
+                &host,
+                ip,
+                config.port1,
+                receiver.txt_records(),
+            )?;
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Event1>();
+            let dir = Arc::clone(&artwork_dir);
+            runtime.spawn(async move {
+                while let Some(event) = rx.recv().await {
+                    forward_event1(event, &dir);
+                }
+            });
+            runtime.spawn(async move {
+                let factory = |rate: u32, channels: u8| -> Box<dyn openairplay1::AudioSink> {
+                    Box::new(Sink1(AudioOutput::new(rate, channels)))
+                };
+                if let Err(error) = receiver.run(factory, tx).await {
+                    enqueue_error("airplay1", &format!("AirPlay 1 接收已停止：{error}"));
+                }
+            });
+            started = true;
+        }
+
+        if config.airplay2 {
+            let receiver = Receiver2::builder()
+                .name(config.name.clone())
+                .port(config.port2)
+                .mac(mac)
+                .identity_path(config.identity_path.clone())
+                .advertise(false)
+                .build()
+                .map_err(|error| format!("构建 AirPlay 2 接收器失败：{error}"))?;
+            register_service(
+                &mdns,
+                "_airplay._tcp.local.",
+                &config.name,
+                &host,
+                ip,
+                config.port2,
+                receiver.txt_records(),
+            )?;
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Event2>();
+            let dir = Arc::clone(&artwork_dir);
+            runtime.spawn(async move {
+                while let Some(event) = rx.recv().await {
+                    forward_event2(event, &dir);
+                }
+            });
+            runtime.spawn(async move {
+                let factory = |rate: u32, channels: u8| -> Box<dyn openairplay2::AudioSink> {
+                    Box::new(Sink2(AudioOutput::new(rate, channels)))
+                };
+                if let Err(error) = receiver.run(factory, tx).await {
+                    enqueue_error("airplay2", &format!("AirPlay 2 接收已停止：{error}"));
+                }
+            });
+            started = true;
+        }
+        if !started {
+            return Err("AirPlay 1 与 AirPlay 2 都没有启用".to_owned());
+        }
+
+        *lock_slot() = Some(ActiveReceivers {
+            runtime: Some(runtime),
+            mdns: Some(mdns),
+        });
+        enqueue_json(json!({
+            "event": "ready",
+            "name": config.name,
+            "address": ip.to_string(),
+            "mac": mac_hex(mac),
+            "port1": config.port1,
+            "port2": config.port2,
+            "airplay1": config.airplay1,
+            "airplay2": config.airplay2,
+        }));
+        Ok(())
+    })();
+    match result {
+        Ok(()) => std::ptr::null_mut(),
+        Err(message) => {
+            stop_active();
+            to_c_string(message)
+        }
+    }
+}
+
+/// 停止接收器（幂等）。
+#[no_mangle]
+pub extern "C" fn zerk_airplay_stop() {
+    stop_active();
+}
+
+/// 取一条排队的事件 JSON。没有事件返回 NULL；非 NULL 必须用
+/// `zerk_airplay_free_string` 释放。
+#[no_mangle]
+pub extern "C" fn zerk_airplay_poll_event() -> *mut c_char {
+    let next = lock_queue().pop_front();
+    match next {
+        Some(text) => to_c_string(text),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// 释放本库返回的字符串。
+#[no_mangle]
+pub extern "C" fn zerk_airplay_free_string(pointer: *mut c_char) {
+    if !pointer.is_null() {
+        // SAFETY: 只接受本库 to_c_string 产出的指针。
+        unsafe {
+            drop(CString::from_raw(pointer));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_config_defaults_and_validation() {
+        let config = parse_start_config(
+            r#"{"name":"客厅","device_id":"dev-1","artwork_dir":"/tmp/a","identity_path":"/tmp/id"}"#,
+        )
+        .unwrap();
+        expect_fields(&config);
+
+        assert!(parse_start_config("not json").is_err());
+        assert!(parse_start_config(r#"{"name":"x"}"#).is_err());
+        assert!(parse_start_config(
+            r#"{"device_id":"d","artwork_dir":"/tmp/a","identity_path":"/tmp/id","port1":7000,"port2":7000}"#
+        )
+        .is_err());
+        assert!(parse_start_config(
+            r#"{"device_id":"d","artwork_dir":"/tmp/a","identity_path":"/tmp/id","airplay1":false,"airplay2":false}"#
+        )
+        .is_err());
+        assert!(parse_start_config(
+            r#"{"device_id":"d","artwork_dir":"/tmp/a","identity_path":"/tmp/id","local_ip":"nope"}"#
+        )
+        .is_err());
+    }
+
+    fn expect_fields(config: &StartConfig) {
+        assert_eq!(config.name, "客厅");
+        assert_eq!(config.device_id, "dev-1");
+        assert!(config.airplay1 && config.airplay2);
+        assert_eq!(config.port1, 5000);
+        assert_eq!(config.port2, 7000);
+        assert!(config.local_ip.is_none());
+    }
+
+    #[test]
+    fn mac_is_stable_and_locally_administered() {
+        let a = derive_mac("device-1");
+        let b = derive_mac("device-1");
+        let c = derive_mac("device-2");
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert_eq!(a[0] & 0x02, 0x02);
+        assert_eq!(a[0] & 0x01, 0);
+        assert_eq!(mac_hex(a).len(), 12);
+    }
+
+    #[test]
+    fn artwork_is_written_and_cleared() {
+        let dir = std::env::temp_dir().join(format!("zerk-airplay-test-{}", std::process::id()));
+        let (path, seq1) = store_artwork(&dir, "image/jpeg", &[1, 2, 3, 4]);
+        assert!(!path.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), vec![1, 2, 3, 4]);
+        let (path2, seq2) = store_artwork(&dir, "image/none", &[]);
+        assert_eq!(path2, "");
+        assert!(seq2 > seq1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn txt_records_split_into_properties() {
+        let props = txt_properties(vec!["txtvers=1".into(), "cn=0,1".into(), "bad".into()]);
+        assert_eq!(props.get("txtvers").map(String::as_str), Some("1"));
+        assert_eq!(props.get("cn").map(String::as_str), Some("0,1"));
+        assert_eq!(props.len(), 2);
+    }
+
+    #[test]
+    fn host_label_is_dns_friendly() {
+        let mac = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee];
+        assert_eq!(host_label("Living Room", mac), "living-room-ccddee");
+        assert_eq!(host_label("客厅", mac), "zerk-play-ccddee");
+        let label = host_label("这是一个特别特别特别特别长的设备名字", mac);
+        assert!(label.len() <= 24 + 1 + 6);
+    }
+}

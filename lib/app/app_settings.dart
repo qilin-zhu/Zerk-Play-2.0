@@ -90,6 +90,7 @@ final class AppSettings {
     this.homeRecommendationTheme = false,
     this.dlnaEnabled = false,
     this.miplayEnabled = false,
+    this.airplayEnabled = false,
     this.dlnaDeviceName = '',
     this.musicUrl = '',
     this.musicUser = '',
@@ -164,6 +165,10 @@ final class AppSettings {
   /// 小米妙播接收端：打开后手机「小米妙播」设备列表里能看到这台设备。
   final bool miplayEnabled;
 
+  /// AirPlay 接收端（AirPlay 1 + AirPlay 2）：打开后 iPhone / Mac / iTunes
+  /// 的 AirPlay 列表里能看到这台设备。
+  final bool airplayEnabled;
+
   /// 投屏列表里显示的名字，空字符串表示用「主机名 · Zerk Play」。
   final String dlnaDeviceName;
 
@@ -235,6 +240,7 @@ final class AppSettings {
     bool? homeRecommendationTheme,
     bool? dlnaEnabled,
     bool? miplayEnabled,
+    bool? airplayEnabled,
     String? dlnaDeviceName,
     String? musicUrl,
     String? musicUser,
@@ -275,6 +281,7 @@ final class AppSettings {
         homeRecommendationTheme: homeRecommendationTheme ?? this.homeRecommendationTheme,
         dlnaEnabled: dlnaEnabled ?? this.dlnaEnabled,
         miplayEnabled: miplayEnabled ?? this.miplayEnabled,
+        airplayEnabled: airplayEnabled ?? this.airplayEnabled,
         dlnaDeviceName: dlnaDeviceName ?? this.dlnaDeviceName,
         musicUrl: musicUrl ?? this.musicUrl,
         musicUser: musicUser ?? this.musicUser,
@@ -337,6 +344,7 @@ final class AppSettings {
         homeRecommendationTheme: j['homeRecommendTheme'] as bool? ?? false,
         dlnaEnabled: j['dlnaEnabled'] as bool? ?? false,
         miplayEnabled: j['miplayEnabled'] as bool? ?? false,
+        airplayEnabled: j['airplayEnabled'] as bool? ?? false,
         dlnaDeviceName: j['dlnaName'] as String? ?? '',
         musicUrl: j['musicUrl'] as String? ?? '',
         musicUser: j['musicUser'] as String? ?? '',
@@ -389,6 +397,7 @@ final class AppSettings {
         'homeRecommendTheme': homeRecommendationTheme,
         'dlnaEnabled': dlnaEnabled,
         'miplayEnabled': miplayEnabled,
+        'airplayEnabled': airplayEnabled,
         'dlnaName': dlnaDeviceName,
         'musicUrl': musicUrl,
         'musicUser': musicUser,

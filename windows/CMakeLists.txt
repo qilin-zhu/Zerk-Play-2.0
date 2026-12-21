@@ -70,6 +70,13 @@ else()
   message(WARNING "windows/libs/zerk_miplay.dll is missing: Xiaomi MiPlay casting will be unavailable.")
 endif()
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libs/zerk_airplay.dll")
+  install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/libs/zerk_airplay.dll"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+else()
+  message(WARNING "windows/libs/zerk_airplay.dll is missing: AirPlay casting will be unavailable.")
+endif()
+
 install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 

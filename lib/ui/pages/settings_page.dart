@@ -23,6 +23,7 @@ import '../../playback/subtitle_style.dart';
 import '../../playback/trailer/trailer_player.dart';
 import '../../playback/transcode_quality.dart';
 import '../../services/dlna/renderer.dart';
+import '../../services/airplay/airplay_session.dart';
 import '../../services/miplay/miplay_session.dart';
 import '../../services/updater/updater.dart';
 import '../core/navigation.dart';
@@ -205,6 +206,19 @@ class _SettingsPageState extends State<SettingsPage> {
     return '${l10n.dlnaRunning} · ${l10n.dlnaAddress} ${s.address ?? ''}';
   }
 
+  String _airplayStatus(AirplayStatus s, L10n l10n) {
+    if (!s.running) {
+      if (s.error == 'missing native') return l10n.airplayUnavailable;
+      final why = s.error;
+      return why == null || why.isEmpty ? l10n.dlnaStopped : '${l10n.dlnaStopped} · $why';
+    }
+    final ports = [
+      if (s.port1 > 0) ':${s.port1}',
+      if (s.port2 > 0) ':${s.port2}',
+    ].join(' / ');
+    return '${l10n.dlnaRunning} · ${l10n.dlnaAddress} ${s.address}$ports';
+  }
+
   String _miplayStatus(MiplayStatus s, L10n l10n) {
     if (!s.running) {
       if (s.error == 'missing native') return l10n.miplayUnavailable;
@@ -273,7 +287,13 @@ class _SettingsPageState extends State<SettingsPage> {
             value: app.miplayEnabled,
             onChanged: (v) => services.updateSettings(app.copyWith(miplayEnabled: v)),
           ),
-          if (app.dlnaEnabled || app.miplayEnabled)
+          _intro(l10n.airplayIntro),
+          SettingToggleRow(
+            title: l10n.airplayEnabled,
+            value: app.airplayEnabled,
+            onChanged: (v) => services.updateSettings(app.copyWith(airplayEnabled: v)),
+          ),
+          if (app.dlnaEnabled || app.miplayEnabled || app.airplayEnabled)
             SettingTextRow(
               title: l10n.dlnaDeviceName,
               value: app.dlnaDeviceName,
@@ -291,6 +311,11 @@ class _SettingsPageState extends State<SettingsPage> {
             ValueListenableBuilder<MiplayStatus>(
               valueListenable: services.miplay.status,
               builder: (context, status, _) => _intro(_miplayStatus(status, l10n)),
+            ),
+          if (app.airplayEnabled)
+            ValueListenableBuilder<AirplayStatus>(
+              valueListenable: services.airplay.status,
+              builder: (context, status, _) => _intro(_airplayStatus(status, l10n)),
             ),
         ];
       case _Section.picture:

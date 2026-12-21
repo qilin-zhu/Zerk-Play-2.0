@@ -19,7 +19,7 @@ env:
   # Single source of truth for the release tag, the asset names and the
   # installer. Keep it in sync with pubspec.yaml (version:) and
   # lib/core/log/app_log.dart (appVersion).
-  APP_VERSION: '2.10.81'
+  APP_VERSION: '2.10.82'
 
 # The release job pushes a tag and uploads assets.
 permissions:
@@ -60,8 +60,9 @@ jobs:
       - name: Generate localizations
         run: flutter gen-l10n
 
-      # Xiaomi MiPlay receiver (Rust): build libzerk_miplay.so for every ABI
-      # the universal / 32-bit APKs ship. Gradle only packages the .so files.
+      # Xiaomi MiPlay + AirPlay receivers (Rust): build libzerk_miplay.so and
+      # libzerk_airplay.so for every ABI the universal / 32-bit APKs ship.
+      # Gradle only packages the .so files.
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -88,6 +89,25 @@ jobs:
               build --release --lib
           )
           find android/app/src/main/jniLibs -name 'libzerk_miplay.so' -exec ls -lh {} +
+
+      - name: Build AirPlay native library
+        run: |
+          set -e
+          ndk_dir=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
+          if [ -z "$ndk_dir" ]; then
+            yes | sdkmanager "ndk;28.2.13676358" > /dev/null
+            ndk_dir="$ANDROID_HOME/ndk/28.2.13676358"
+          fi
+          echo "using NDK $ndk_dir"
+          export ANDROID_NDK_HOME="$ndk_dir"
+          (
+            cd rust/airplay_receiver
+            cargo ndk --platform 23 \
+              --target arm64-v8a --target armeabi-v7a --target x86_64 \
+              --output-dir ../../android/app/src/main/jniLibs \
+              build --release --lib
+          )
+          find android/app/src/main/jniLibs -name 'libzerk_airplay.so' -exec ls -lh {} +
 
       # APP_VERSION feeds Release.version, which the update checker compares
       # against the latest GitHub release tag.
@@ -319,6 +339,15 @@ jobs:
           Copy-Item 'rust/miplay_receiver/target/release/zerk_miplay.dll' 'windows/libs/zerk_miplay.dll' -Force
           Get-Item 'windows/libs/zerk_miplay.dll' | Select-Object Name, Length
 
+      - name: Build AirPlay native library
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --manifest-path rust/airplay_receiver/Cargo.toml
+          New-Item -ItemType Directory -Force -Path 'windows/libs' | Out-Null
+          Copy-Item 'rust/airplay_receiver/target/release/zerk_airplay.dll' 'windows/libs/zerk_airplay.dll' -Force
+          Get-Item 'windows/libs/zerk_airplay.dll' | Select-Object Name, Length
+
       - name: Enable Windows desktop
         run: flutter config --enable-windows-desktop
 
@@ -340,7 +369,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $src = 'build\windows\x64\runner\Release'
-          foreach ($f in @('zerk_play.exe', 'libmpv-2.dll', 'zerk_miplay.dll')) {
+          foreach ($f in @('zerk_play.exe', 'libmpv-2.dll', 'zerk_miplay.dll', 'zerk_airplay.dll')) {
             if (-not (Test-Path (Join-Path $src $f))) { throw "$f missing in $src" }
           }
 
