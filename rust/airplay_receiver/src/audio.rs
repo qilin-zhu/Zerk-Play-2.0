@@ -273,7 +273,7 @@ mod platform {
 mod platform {
     use super::*;
     use oboe::{
-        AudioOutputCallback, AudioOutputStreamSafe, AudioStream, AudioStreamBase, AudioStreamBuilder,
+        AudioOutputCallback, AudioOutputStreamSafe, AudioStream, AudioStreamBuilder,
         ContentType, DataCallbackResult, Output, PerformanceMode, SampleRateConversionQuality, SharingMode,
         Stereo, Usage,
     };
@@ -293,7 +293,7 @@ mod platform {
         fn on_audio_ready(
             &mut self,
             _stream: &mut dyn AudioOutputStreamSafe,
-            output: &mut [(f32, Stereo)],
+            output: &mut [(f32, f32)],
         ) -> DataCallbackResult {
             let mut guard = match self.shared.ring.try_lock() {
                 Ok(guard) => guard,
