@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show BoxParentData;
 import 'package:flutter/services.dart';
 
-import '../../playback/music/music_player.dart';
+import '../../playback/music/music_stage_source.dart';
 import '../focus/tv_focusable.dart';
 import '../theme/tokens.dart';
 
@@ -40,7 +40,7 @@ import '../theme/tokens.dart';
 class VolumeControl extends StatefulWidget {
   const VolumeControl({
     super.key,
-    required this.player,
+    required this.source,
     this.size = 56,
     this.iconSize = 26,
     this.primary = false,
@@ -51,7 +51,7 @@ class VolumeControl extends StatefulWidget {
     this.dropUp = false,
   });
 
-  final MusicPlayer player;
+  final MusicStageSource source;
   final double size;
   final double iconSize;
 
@@ -143,7 +143,7 @@ class _VolumeControlState extends State<VolumeControl> {
 
   /// ←/→ 调音量：每步 ±5%。
   void _nudge(int dir) {
-    final p = widget.player;
+    final p = widget.source;
     if (!widget.enabled) return;
     final next = (p.volume + dir * 0.05).clamp(0.0, 1.0);
     p.setVolume(next.toDouble());
@@ -305,7 +305,7 @@ class _VolumeControlState extends State<VolumeControl> {
   Widget _buildEntry(BuildContext overlayContext) {
     _schedulePopFollow();
     final pos = _popPos;
-    final p = widget.player;
+    final p = widget.source;
     return Stack(
       children: [
         if (pos != null)
@@ -355,7 +355,7 @@ class _VolumeControlState extends State<VolumeControl> {
   }
 
   IconData get _icon {
-    final p = widget.player;
+    final p = widget.source;
     if (p.muted || p.volume <= 0) return Icons.volume_off_rounded;
     if (p.volume < 0.4) return Icons.volume_down_rounded;
     return Icons.volume_up_rounded;

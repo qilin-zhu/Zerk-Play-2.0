@@ -4,7 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
-import '../../../playback/music/music_player.dart';
+import '../../../playback/music/music_stage_source.dart';
 import 'lrc.dart';
 
 /// 探索版动效播放页的独立歌词层：「流光」。
@@ -17,18 +17,20 @@ import 'lrc.dart';
 /// - 下一句缩小变暗放在下方预告，切换句子时新句从下往上淡入。
 ///
 /// 飞牛歌词只有行时间戳、没有逐字时间，所以句内按字数均分时长近似卡拉 OK
-/// 扫光；播放进度来自 [MusicPlayer.progressListenable]，两帧之间用 Ticker
+/// 扫光；播放进度来自 [MusicStageSource.progressListenable]，两帧之间用 Ticker
 /// 平滑推进（暂停时停走），整个组件不 setState，只重绘画布。
 class MusicFlowLyrics extends StatefulWidget {
   const MusicFlowLyrics({
     super.key,
     required this.lines,
-    required this.player,
+    required this.source,
     required this.placeholder,
   });
 
   final List<LrcLine> lines;
-  final MusicPlayer player;
+
+  /// 播放数据源：只读它的进度时钟与暂停态（主播放器与投屏音频都实现）。
+  final MusicStageSource source;
 
   /// 没有歌词（或还没拉到）时居中显示的提示文案。
   final String placeholder;
@@ -46,16 +48,16 @@ class _MusicFlowLyricsState extends State<MusicFlowLyrics> with SingleTickerProv
   @override
   void initState() {
     super.initState();
-    _pos = widget.player.progressListenable.value;
-    widget.player.progressListenable.addListener(_onProgress);
+    _pos = widget.source.progressListenable.value;
+    widget.source.progressListenable.addListener(_onProgress);
   }
 
   @override
   void didUpdateWidget(covariant MusicFlowLyrics oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.player != widget.player) {
-      oldWidget.player.progressListenable.removeListener(_onProgress);
-      widget.player.progressListenable.addListener(_onProgress);
+    if (oldWidget.source != widget.source) {
+      oldWidget.source.progressListenable.removeListener(_onProgress);
+      widget.source.progressListenable.addListener(_onProgress);
     }
     if (oldWidget.lines != widget.lines) _frame.value++;
   }
@@ -67,10 +69,10 @@ class _MusicFlowLyricsState extends State<MusicFlowLyrics> with SingleTickerProv
   }
 
   void _onProgress() {
-    final target = widget.player.progressListenable.value;
+    final target = widget.source.progressListenable.value;
     final drift = (target - _pos).inMilliseconds.abs();
     // 正常播放时进度事件只用来校正漂移；暂停/拖动/切歌要立刻对齐。
-    if (drift > 160 || widget.player.paused || drift > 900) _pos = target;
+    if (drift > 160 || widget.source.paused || drift > 900) _pos = target;
     _frame.value++;
   }
 
@@ -96,7 +98,7 @@ class _MusicFlowLyricsState extends State<MusicFlowLyrics> with SingleTickerProv
     final dt = (elapsed - _last).inMicroseconds;
     _last = elapsed;
     if (dt <= 0 || dt > 500000) return;
-    if (!widget.player.paused) {
+    if (!widget.source.paused) {
       _pos += Duration(microseconds: dt);
       _frame.value++;
     }
@@ -104,7 +106,7 @@ class _MusicFlowLyricsState extends State<MusicFlowLyrics> with SingleTickerProv
 
   @override
   void dispose() {
-    widget.player.progressListenable.removeListener(_onProgress);
+    widget.source.progressListenable.removeListener(_onProgress);
     _ticker.dispose();
     _frame.dispose();
     super.dispose();

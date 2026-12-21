@@ -16,7 +16,7 @@ import '../../ui/pages/fn_music/lrc.dart';
 
 @immutable
 final class CastLyrics {
-  const CastLyrics({this.lines = const [], this.plain = '', this.trackId = ''});
+  const CastLyrics({this.lines = const [], this.plain = '', this.trackId = '', this.coverUrl = ''});
 
   /// 带时间轴的 LRC 行（空行已去掉）。
   final List<LrcLine> lines;
@@ -26,6 +26,9 @@ final class CastLyrics {
 
   /// 匹配到的飞牛曲目 GUID（测试/日志用）。
   final String trackId;
+
+  /// 匹配到的飞牛曲目封面地址（1600）；没有匹配/没有封面为空。
+  final String coverUrl;
 
   bool get isEmpty => lines.isEmpty && plain.trim().isEmpty;
 }
@@ -79,8 +82,9 @@ final class CastLyricResolver {
           for (final l in parseLrc(raw))
             if (l.text.trim().isNotEmpty) l,
         ];
-        if (lines.isEmpty) return CastLyrics(plain: raw.trim(), trackId: song.id);
-        return CastLyrics(lines: lines, trackId: song.id);
+        final cover = api.coverUrl(song.coverId, size: 1600);
+        if (lines.isEmpty) return CastLyrics(plain: raw.trim(), trackId: song.id, coverUrl: cover);
+        return CastLyrics(lines: lines, trackId: song.id, coverUrl: cover);
       }
     }
     return null;

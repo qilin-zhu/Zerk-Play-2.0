@@ -16,6 +16,7 @@ final class DidlMeta {
     this.album,
     this.duration,
     this.isAudio = false,
+    this.artwork,
   });
 
   final String? title;
@@ -29,6 +30,9 @@ final class DidlMeta {
 
   /// 控制点声明的是音频（`upnp:class` 是 audioItem 或 `protocolInfo` 是 audio/*）。
   final bool isAudio;
+
+  /// 专辑封面地址（`upnp:albumArtURI`），可能为空或相对地址。
+  final String? artwork;
 
   bool get isEmpty => title == null && artist == null && album == null;
 }
@@ -70,12 +74,15 @@ DidlMeta parseDidlMeta(String? metadata) {
     if (d != null && d > Duration.zero) duration = d;
   }
 
+  final artwork = _nonEmpty(xmlText(metadata, 'upnp:albumArtURI') ?? xmlText(metadata, 'albumArtURI'));
+
   return DidlMeta(
     title: title,
     artist: artists.isEmpty ? null : artists.join(' / '),
     album: album,
     duration: duration,
     isAudio: isAudio,
+    artwork: artwork,
   );
 }
 

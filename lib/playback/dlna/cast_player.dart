@@ -88,6 +88,7 @@ final class DlnaCast implements DlnaOutput, NvaPlayer {
         album: meta?.album,
         duration: meta?.duration,
         isAudio: meta?.isAudio == true || isAudioUri(uri),
+        artwork: meta?.artwork,
       );
       onLog('[cast] 起播 $uri${audio == null ? '' : '（+ 独立音轨）'}${headers == null ? '' : '（带请求头）'}');
       // B站的 DASH 音视频是两条流：`audio` 走 mpv 的 audio-file，否则有画面没声音。
@@ -211,6 +212,7 @@ final class DlnaCastInfo {
     this.duration,
     this.isAudio = false,
     this.source,
+    this.artwork,
   });
 
   final Uri uri;
@@ -227,6 +229,9 @@ final class DlnaCastInfo {
 
   /// 推流过来的控制点名字（DIDL 里带的、或者发请求的 UA），没有就空着。
   final String? source;
+
+  /// 专辑封面地址（DIDL 的 `upnp:albumArtURI`），没有就空着/为 null。
+  final String? artwork;
 }
 
 void _noop(String message) {}

@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import '../../../app/app_services.dart';
 import '../../../l10n/l10n.dart';
 import '../../../playback/music/music_player.dart';
-import '../../../services/fnmusic/fn_music_api.dart';
+import '../../../playback/music/music_stage_source.dart';
 import '../../focus/tv_focusable.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/net_image.dart';
@@ -19,23 +19,16 @@ import 'lrc.dart';
 ///
 /// 从左到右：上一首 / 播放暂停 / 下一首 · 封面+曲名歌手（点进播放页）·
 /// 进度（贯穿底部，含两端时间）· 收藏 / 循环模式 / 音量 / 队列。
+///
+/// 数据全部来自 [MusicStageSource]：主播放器（首页、探索版播放页）和音频
+/// 投屏（小米妙播 / DLNA 音频）共用同一条控制栏；投屏没有收藏、循环、队列
+/// 时对应按钮直接不渲染。
 class MusicNowPlayingBar extends StatefulWidget {
   const MusicNowPlayingBar({
     super.key,
-    required this.song,
-    required this.api,
-    required this.player,
-    required this.lrcLines,
-    required this.lrcFor,
-    required this.requestLrc,
-    required this.onToggle,
-    required this.onPrev,
-    required this.onNext,
-    required this.onSeekEnd,
-    required this.onFavorite,
-    required this.onCycleRepeat,
-    required this.onQueue,
-    required this.onSelect,
+    required this.source,
+    this.onSelect,
+    this.onQueue,
     this.playFocusNode,
     this.coverFocusNode,
     this.prevFocusNode,
@@ -46,16 +39,14 @@ class MusicNowPlayingBar extends StatefulWidget {
     this.queueFocusNode,
   });
 
-  /// 当前曲；队列为空时为 null（控制栏仍在，只是不可操作）。
-  final FnMusicSong? song;
-  final FnMusicApi? api;
-  final MusicPlayer player;
+  /// 当前播放数据源（主播放器或音频投屏）。
+  final MusicStageSource source;
 
-  /// 当前曲的歌词时间轴（首页状态换歌时重新拉）；为空时歌词段留空。
-  final List<LrcLine> lrcLines;
+  /// 封面块（封面+曲名歌手）被点：首页进播放页，探索版播放页里切回「经典」。
+  final VoidCallback? onSelect;
 
-  /// 封面块（封面+曲名歌手，点进播放页）的焦点节点。
-  final FocusNode? coverFocusNode;
+  /// 队列按钮；投屏音频没有队列，传 null 时不显示这颗按钮。
+  final VoidCallback? onQueue;
 
   /// 悬浮条上各圆钮的焦点节点（首页要做左右顺序导航，节点在首页持有）。
   final FocusNode? prevFocusNode;
@@ -65,25 +56,11 @@ class MusicNowPlayingBar extends StatefulWidget {
   final FocusNode? volFocusNode;
   final FocusNode? queueFocusNode;
 
-  /// [lrcLines] 对应的曲目 id：和 [song] 对不上（刚换歌、歌词还在路上）时
-  /// 不显示旧歌词，避免上一首的句子挂在新歌旁边。
-  final String lrcFor;
-
-  /// 发现 [lrcFor] 和 [song] 对不上时回调一次，让首页去拉新歌的歌词。
-  /// 有些换歌路径（下一首、自然播完自动切）不经过首页的监听回调。
-  final VoidCallback requestLrc;
-
-  final VoidCallback? onToggle;
-  final VoidCallback? onPrev;
-  final VoidCallback? onNext;
-  final ValueChanged<Duration> onSeekEnd;
-  final VoidCallback? onFavorite;
-  final VoidCallback onCycleRepeat;
-  final VoidCallback onQueue;
-  final VoidCallback? onSelect;
-
   /// 播放/暂停圆钮的焦点节点（首页拿它做上下贯通/左右顺序导航）。
   final FocusNode? playFocusNode;
+
+  /// 封面块（封面+曲名歌手）的焦点节点。
+  final FocusNode? coverFocusNode;
 
   @override
   State<MusicNowPlayingBar> createState() => MusicNowPlayingBarState();
@@ -91,27 +68,6 @@ class MusicNowPlayingBar extends StatefulWidget {
 
 class MusicNowPlayingBarState extends State<MusicNowPlayingBar> {
   static const _radius = BorderRadius.all(Radius.circular(999));
-
-  @override
-  void initState() {
-    super.initState();
-    _checkLrc();
-  }
-
-  @override
-  void didUpdateWidget(MusicNowPlayingBar oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    _checkLrc();
-  }
-
-  void _checkLrc() {
-    final song = widget.song;
-    if (song == null || song.id == widget.lrcFor) return;
-    // 在帧回调里改父状态，别在 build/layout 阶段同步 setState。
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) widget.requestLrc();
-    });
-  }
 
   /// 拖动进度时不让 position 回写，松手才真 seek。
   Duration? _scrubbing;
@@ -166,25 +122,24 @@ class MusicNowPlayingBarState extends State<MusicNowPlayingBar> {
 
   @override
   Widget build(BuildContext context) {
-    final song = widget.song;
-    final hasSong = song != null;
-    final api = widget.api;
-    final player = widget.player;
-    final cover = song == null ? '' : api?.coverUrl(song.coverId, size: 300) ?? '';
-    final headers = api?.coverHeaders();
-    final lrc = song != null && song.id == widget.lrcFor ? widget.lrcLines : const <LrcLine>[];
-    final duration = song == null
-        ? Duration.zero
-        : player.effectiveDuration > Duration.zero
-        ? player.effectiveDuration
-        : Duration(seconds: song.duration.round());
-    final raw = _scrubbing ?? player.position;
+    final source = widget.source;
+    final track = source.track;
+    final hasSong = track != null;
+    final cover = track == null
+        ? ''
+        : track.coverThumbUrl.isNotEmpty
+        ? track.coverThumbUrl
+        : track.coverUrl;
+    final headers = track?.coverHeaders;
+    final lrc = source.lyrics;
+    final duration = source.duration;
+    final raw = _scrubbing ?? source.position;
     final position = raw < Duration.zero
         ? Duration.zero
         : raw > duration
         ? duration
         : raw;
-    final repeatIcon = switch (player.repeat) {
+    final repeatIcon = switch (source.repeat) {
       MusicRepeat.all => Icons.repeat_rounded,
       MusicRepeat.one => Icons.repeat_one_rounded,
       MusicRepeat.shuffle => Icons.shuffle_rounded,
@@ -214,29 +169,29 @@ class MusicNowPlayingBarState extends State<MusicNowPlayingBar> {
                   const SizedBox(width: 14),
                   _glassCircle(
                     icon: Icons.skip_previous_rounded,
-                    onSelect: widget.onPrev,
-                    enabled: hasSong && widget.onPrev != null,
+                    onSelect: source.previous,
+                    enabled: hasSong && source.hasPrev,
                     focusNode: widget.prevFocusNode,
                   ),
                   const SizedBox(width: 8),
                   _glassCircle(
                     icon: !hasSong
                         ? Icons.play_arrow_rounded
-                        : player.failed
+                        : source.failed
                         ? Icons.refresh_rounded
-                        : player.paused
+                        : source.paused
                         ? Icons.play_arrow_rounded
                         : Icons.pause_rounded,
-                    onSelect: widget.onToggle,
-                    enabled: hasSong && widget.onToggle != null,
+                    onSelect: source.togglePlay,
+                    enabled: hasSong,
                     primary: true,
                     focusNode: widget.playFocusNode,
                   ),
                   const SizedBox(width: 8),
                   _glassCircle(
                     icon: Icons.skip_next_rounded,
-                    onSelect: widget.onNext,
-                    enabled: hasSong && widget.onNext != null,
+                    onSelect: source.next,
+                    enabled: hasSong && source.hasNext,
                     focusNode: widget.nextFocusNode,
                   ),
                   const SizedBox(width: 18),
@@ -280,7 +235,7 @@ class MusicNowPlayingBarState extends State<MusicNowPlayingBar> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  song?.title ?? '',
+                                  track?.title ?? '',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: Zt.label.copyWith(
@@ -290,7 +245,7 @@ class MusicNowPlayingBarState extends State<MusicNowPlayingBar> {
                                 ),
                                 const SizedBox(height: 3),
                                 Text(
-                                  song?.artist ?? '',
+                                  track?.artist ?? '',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: Zt.caption.copyWith(
@@ -310,7 +265,7 @@ class MusicNowPlayingBarState extends State<MusicNowPlayingBar> {
                   Expanded(
                     child: Padding(
                       padding: const EdgeInsets.only(left: 18, right: 16),
-                      child: _BarLyric(lines: lrc, player: player),
+                      child: _BarLyric(lines: lrc, source: source),
                     ),
                   ),
                   // 两端时间跟着进度走；窄窗口时先被挤掉的是这段文字，不影响按钮。
@@ -318,39 +273,48 @@ class MusicNowPlayingBarState extends State<MusicNowPlayingBar> {
                   const SizedBox(width: 8),
                   Text(_clock(duration), style: Zt.caption.copyWith(fontSize: 15, color: Colors.white38)),
                   const SizedBox(width: 12),
-                  _glassCircle(
-                    icon: song?.favorite == true ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                    onSelect: widget.onFavorite,
-                    enabled: hasSong && widget.onFavorite != null,
-                    color: song?.favorite == true ? const Color(0xFFFF5A76) : null,
-                    focusNode: widget.favFocusNode,
-                  ),
-                  const SizedBox(width: 8),
-                  _glassCircle(
-                    icon: repeatIcon,
-                    onSelect: widget.onCycleRepeat,
-                    focusNode: widget.repeatFocusNode,
-                  ),
-                  const SizedBox(width: 8),
-                  // 音量：与播放页同一个控件，尺寸收到 54 跟圆钮齐平；没歌时置灰。
-                  // 展开的滑块向上弹（底在钮上面 10px），要高过整条控制栏，
-                  // 不能被这条条按住的 ClipRRect 裁掉——VolumeControl 自己用
-                  // 覆盖层（Overlay）画，见 volume_control.dart。
-                  VolumeControl(
-                    player: player,
-                    size: 54,
-                    iconSize: 28,
-                    primary: true,
-                    enabled: hasSong,
-                    focusNode: widget.volFocusNode,
-                  ),
-                  const SizedBox(width: 8),
-                  _glassCircle(
-                    icon: Icons.queue_music_rounded,
-                    onSelect: hasSong ? widget.onQueue : null,
-                    enabled: hasSong,
-                    focusNode: widget.queueFocusNode,
-                  ),
+                  if (source.canFavorite) ...[
+                    _glassCircle(
+                      icon: source.favorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                      onSelect: source.toggleFavorite,
+                      enabled: hasSong,
+                      color: source.favorite ? const Color(0xFFFF5A76) : null,
+                      focusNode: widget.favFocusNode,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  if (source.canRepeat) ...[
+                    _glassCircle(
+                      icon: repeatIcon,
+                      onSelect: source.cycleRepeat,
+                      focusNode: widget.repeatFocusNode,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  if (source.canVolume) ...[
+                    // 音量：与播放页同一个控件，尺寸收到 54 跟圆钮齐平；没歌时置灰。
+                    // 展开的滑块向上弹（底在钮上面 10px），要高过整条控制栏，
+                    // 不能被这条条按住的 ClipRRect 裁掉——VolumeControl 自己用
+                    // 覆盖层（Overlay）画，见 volume_control.dart。
+                    VolumeControl(
+                      source: source,
+                      size: 54,
+                      iconSize: 28,
+                      primary: true,
+                      enabled: hasSong,
+                      focusNode: widget.volFocusNode,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  if (widget.onQueue != null) ...[
+                    _glassCircle(
+                      icon: Icons.queue_music_rounded,
+                      onSelect: hasSong ? widget.onQueue : null,
+                      enabled: hasSong,
+                      focusNode: widget.queueFocusNode,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                   const SizedBox(width: 16),
                 ],
               ),
@@ -365,7 +329,7 @@ class MusicNowPlayingBarState extends State<MusicNowPlayingBar> {
                   onScrub: (d) => setState(() => _scrubbing = d),
                   onScrubEnd: (d) {
                     setState(() => _scrubbing = null);
-                    widget.onSeekEnd(d);
+                    source.seekTo(d);
                   },
                 ),
               ),
@@ -597,18 +561,17 @@ class _MusicQueueSheet extends StatelessWidget {
 /// 滚到哪了」一眼能看出来，长句超出就裁掉，和旁边两行歌名歌手同样单行。
 /// 换句时淡入切换；没有歌词时整段留空，不让控制栏布局跳动。
 class _BarLyric extends StatelessWidget {
-  const _BarLyric({required this.lines, required this.player});
+  const _BarLyric({required this.lines, required this.source});
 
   final List<LrcLine> lines;
-  final MusicPlayer player;
+  final MusicStageSource source;
 
   @override
   Widget build(BuildContext context) {
     if (lines.isEmpty) return const SizedBox.shrink();
-    // 自己听播放器的进度时钟：父条只在「收藏/进度条拖动」这类状态变了才
-    // 重建，换句不能指望它。只重建这一小段文字，不连带整条控制栏。
+    // 自己听进度时钟：换句不能指望父条恰好 rebuild。只重建这一小段文字。
     return ValueListenableBuilder<Duration>(
-      valueListenable: player.progressListenable,
+      valueListenable: source.progressListenable,
       builder: (context, position, _) {
         var i = lrcIndexAt(lines, position);
         if (i < 0) i = 0;
@@ -637,8 +600,6 @@ class _BarLyric extends StatelessWidget {
     );
   }
 }
-
-
 
 /// 队列面板：底部弹出，列出当前队列，点一首直接跳过去（经典首页与探索版
 /// 播放页共用）。

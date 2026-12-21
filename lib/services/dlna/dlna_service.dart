@@ -24,9 +24,11 @@ import '../../core/host.dart';
 import '../../core/log/app_log.dart';
 import '../../playback/dlna/cast_page.dart';
 import '../../playback/dlna/cast_player.dart';
+import '../../playback/dlna/dlna_cast_source.dart';
 import '../../playback/playback_bus.dart';
 import '../../ui/core/navigation.dart';
 import '../../ui/core/playback_launcher.dart';
+import '../../ui/pages/fn_music/fn_music_player_page.dart';
 import '../fnmusic/fn_music_api.dart';
 import 'nva.dart';
 import 'renderer.dart';
@@ -150,18 +152,33 @@ final class DlnaService {
       // 歌词匹配用飞牛音乐接口；没配置或没登录就不试，免得每次都打一串 401。
       final api = music?.call();
       final castMusic = api != null && (api.token ?? '').isNotEmpty ? api : null;
+      final cast = _cast!;
+      // 音频投屏不用视频投屏那套画面（纹理 + 弹幕 + 简单卡片），直接套用飞牛
+      // 音乐探索版播放页：经典两列版式 / 动态粒子舞台 + 流光歌词 + 悬浮条，
+      // 效果按历史播放样式恢复（无历史或无法识别即经典）。视频投屏保持不变。
+      final Widget page = info.isAudio
+          ? FnMusicPlayerPage(
+              effects: true,
+              source: DlnaCastStageSource(
+                cast: cast,
+                api: castMusic,
+                onEnded: () => unawaited(_endCast()),
+              ),
+              disposeSource: true,
+            )
+          : DlnaCastPage(
+              cast: cast,
+              sourceName: source,
+              music: castMusic,
+              danmaku: _nva?.danmaku,
+              danmakuOn: _nva?.danmakuOn,
+              onExit: () => unawaited(_endCast()),
+            );
       final route = PageRouteBuilder<void>(
         settings: const RouteSettings(name: 'dlna/cast'),
         opaque: true,
         transitionDuration: const Duration(milliseconds: 220),
-        pageBuilder: (context, animation, secondary) => DlnaCastPage(
-          cast: _cast!,
-          sourceName: source,
-          music: castMusic,
-          danmaku: _nva?.danmaku,
-          danmakuOn: _nva?.danmakuOn,
-          onExit: () => unawaited(_endCast()),
-        ),
+        pageBuilder: (context, animation, secondary) => page,
         transitionsBuilder: (context, animation, secondary, child) => FadeTransition(opacity: animation, child: child),
       );
       _route = route;

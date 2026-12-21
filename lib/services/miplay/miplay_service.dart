@@ -17,10 +17,11 @@ import 'package:uuid/uuid.dart';
 import '../../app/app_settings.dart';
 import '../../core/host.dart';
 import '../../core/log/app_log.dart';
-import '../../playback/miplay/miplay_cast_page.dart';
+import '../../playback/miplay/miplay_stage_source.dart';
 import '../../playback/playback_bus.dart';
 import '../../ui/core/playback_launcher.dart';
 import '../../ui/core/navigation.dart';
+import '../../ui/pages/fn_music/fn_music_player_page.dart';
 import '../dlna/multicast_lock.dart';
 import '../fnmusic/fn_music_api.dart';
 import 'miplay_ffi.dart';
@@ -288,14 +289,17 @@ final class MiplayService {
       }
       final api = music?.call();
       final castMusic = api != null && (api.token ?? '').isNotEmpty ? api : null;
+      // 妙播只有音频：直接套用飞牛音乐探索版播放页（经典两列 / 动态舞台 +
+      // 流光歌词 + 悬浮条），效果按历史播放样式恢复；不另画投屏页。
+      final source = MiplayStageSource(service: this, api: castMusic);
       final route = PageRouteBuilder<void>(
         settings: const RouteSettings(name: 'miplay/cast'),
         opaque: true,
         transitionDuration: const Duration(milliseconds: 220),
-        pageBuilder: (context, animation, secondary) => MiplayCastPage(
-          service: this,
-          music: castMusic,
-          onExit: exitSession,
+        pageBuilder: (context, animation, secondary) => FnMusicPlayerPage(
+          effects: true,
+          source: source,
+          disposeSource: true,
         ),
         transitionsBuilder: (context, animation, secondary, child) => FadeTransition(opacity: animation, child: child),
       );
@@ -344,7 +348,12 @@ final class MiplayService {
     if (cur != null) _setSession(cur.copyWith(positionMs: ms));
   }
 
-  void setVolume(int percent) => sendControl('volume:${percent.clamp(0, 100)}');
+  void setVolume(int percent) {
+    final p = percent.clamp(0, 100);
+    sendControl('volume:$p');
+    final cur = session.value;
+    if (cur != null && cur.volume != p) _setSession(cur.copyWith(volume: p));
+  }
 
   String? sendControl(String action) {
     final native = _native;

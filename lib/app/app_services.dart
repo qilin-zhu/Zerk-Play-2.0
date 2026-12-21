@@ -595,4 +595,8 @@ final class AppServicesScope extends InheritedNotifier<AppServices> {
 
   static AppServices read(BuildContext context) =>
       context.getInheritedWidgetOfExactType<AppServicesScope>()!.notifier!;
+
+  /// 没有挂 [AppServicesScope] 的页面（例如只测页面的 widget 测试）返回 null。
+  static AppServices? maybeRead(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<AppServicesScope>()?.notifier;
 }

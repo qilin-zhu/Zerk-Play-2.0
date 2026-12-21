@@ -8,6 +8,7 @@ import '../../../app/app_services.dart';
 import '../../../core/log/app_log.dart';
 import '../../../l10n/l10n.dart';
 import '../../../playback/music/music_player.dart';
+import '../../../playback/music/music_stage_source.dart';
 import '../../../services/fnmusic/fn_music_api.dart';
 import '../../core/navigation.dart';
 import '../../focus/focus_zone.dart';
@@ -21,7 +22,6 @@ import 'fn_music_explore_page.dart';
 import 'fn_music_library_page.dart';
 import 'fn_music_player_page.dart';
 import 'fn_music_sign_in_page.dart';
-import 'lrc.dart';
 import 'music_entry_card.dart';
 import 'music_now_playing_bar.dart';
 
@@ -62,8 +62,8 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
 
   /// 悬浮控制栏中间那一段显示「当前滚动歌词」用的时间轴。跟着当前曲走：
   /// 换歌就重新拉，拉到之前该段只留空。失败就当没有歌词，不打扰其它行。
-  List<LrcLine> _lrc = const [];
-  String _lrcFor = '';
+  /// 悬浮条数据源：包住主播放器并顺手拉当前曲歌词（与播放页同一套口子）。
+  late final MusicPlayerStageSource _barSource;
 
   /// 行数据的改动都会触发它，播放页从队列返回后靠它刷新「正在播放」角标。
   final _nowPlaying = ValueNotifier<int>(0);
@@ -135,14 +135,28 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     _services = services;
     services.musicHome = this;
     AppLog.write('[fnmusic] home build rows-v1');
-    MusicPlayer.instance.addListener(_bump);
-    _syncLrc();
+    _barSource = MusicPlayerStageSource(player: MusicPlayer.instance, api: services.music);
+    _barSource.addListener(_bump);
     WidgetsBinding.instance.addPostFrameCallback((_) => _reload());
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // 登录/切服/登出后飞牛音乐接口会换：悬浮条数据源跟着换接口重拉歌词与封面。
+    // 帧后再改：`set api` 会同步拉歌词并通知，不能在依赖变更（build）阶段触发重建。
+    final next = AppServicesScope.maybeRead(context)?.music;
+    if (identical(next, _barSource.api)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _barSource.api = AppServicesScope.maybeRead(context)?.music;
+    });
+  }
+
+  @override
   void dispose() {
-    MusicPlayer.instance.removeListener(_bump);
+    _barSource.removeListener(_bump);
+    _barSource.dispose();
     if (identical(_services?.musicHome, this)) _services?.musicHome = null;
     _services = null;
     _nowPlaying.dispose();
@@ -162,33 +176,7 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   }
 
   void _bump() {
-    _syncLrc();
     _nowPlaying.value++;
-  }
-
-  /// 当前曲换了就拉它的歌词给悬浮条用；同一首不重复请求。
-  ///
-  /// 只在 [_bump]（播放器通知）和底部条的 didUpdateWidget 里调，两者都可能
-  /// 发生在 build 阶段，所以这里不能 setState：改字段后丢给
-  /// `_nowPlaying` 去重建底部条（它本身是 ValueListenableBuilder）。
-  void _syncLrc() {
-    final id = MusicPlayer.instance.current?.id ?? '';
-    if (id == _lrcFor) return;
-    _lrcFor = id;
-    _lrc = const [];
-    if (id.isEmpty) return;
-    final api = AppServicesScope.read(context).music;
-    if (api == null) return;
-    unawaited(() async {
-      try {
-        final raw = await api.lyric(id);
-        if (!mounted || _lrcFor != id) return;
-        _lrc = parseLrc(raw);
-        _nowPlaying.value++;
-      } catch (e) {
-        AppLog.write('[fnmusic] home lrc failed: $e');
-      }
-    }());
   }
 
   FnMusicApi get _api => AppServicesScope.read(context).music!;
@@ -250,11 +238,6 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
     await Navigator.of(context, rootNavigator: true).push(tvRoute(const FnMusicPlayerPage(), name: 'fnmusic:player'));
   }
 
-  /// 悬浮条主按钮：起播失败时变成重试，其余情况切换暂停/播放。
-  void _togglePlayback() {
-    final player = MusicPlayer.instance;
-    unawaited(player.failed ? player.retry() : player.toggle());
-  }
 
   void _openAlbum(FnMusicAlbum a) =>
       Navigator.of(context).push(tvRoute(FnMusicDetailPage.album(a), name: 'fnmusic:album:${a.id}'));
@@ -780,27 +763,12 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
                 child: ValueListenableBuilder<int>(
                   valueListenable: _nowPlaying,
                   builder: (context, _, _) {
-                    final player = MusicPlayer.instance;
-                    final song = player.current;
                     return ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: _barMaxW),
                       child: MusicNowPlayingBar(
-                        song: song,
-                        api: _api,
-                        player: player,
-                        lrcLines: _lrc,
-                        lrcFor: _lrcFor,
-                        requestLrc: _syncLrc,
-                        onToggle: song == null ? null : _togglePlayback,
-                        onPrev: song != null && player.hasPrev
-                            ? () => unawaited(MusicPlayer.instance.previous())
-                            : null,
-                        onNext: song != null && player.hasNext ? () => unawaited(MusicPlayer.instance.next()) : null,
-                        onSeekEnd: (d) => MusicPlayer.instance.seekTo(d),
-                        onFavorite: song == null ? null : () => unawaited(_toggleFavOf(song)),
-                        onCycleRepeat: () => MusicPlayer.instance.cycleRepeat(),
-                        onQueue: () => _openQueue(player),
-                        onSelect: song == null ? null : _openPlayer,
+                        source: _barSource,
+                        onSelect: _barSource.track == null ? null : _openPlayer,
+                        onQueue: _openQueue,
                         playFocusNode: _barPlayNode,
                         prevFocusNode: _barPrevNode,
                         nextFocusNode: _barNextNode,
@@ -824,23 +792,8 @@ class _FnMusicHomePageState extends State<FnMusicHomePage> {
   /// 悬浮条的宽度上限（贴着窗口底边居中悬浮在内容之上）。
   static const _barMaxW = 1180.0;
 
-  /// 悬浮条上的收藏：乐观更新后调服务端，失败回滚。
-  Future<void> _toggleFavOf(FnMusicSong song) async {
-    final api = AppServicesScope.read(context).music;
-    if (api == null) return;
-    final player = MusicPlayer.instance;
-    final next = !song.favorite;
-    player.patchFavorite(song.id, next);
-    try {
-      await api.setFavorite(song.id, next);
-    } catch (e) {
-      AppLog.write('[fnmusic] favorite failed: $e');
-      player.patchFavorite(song.id, !next);
-    }
-  }
-
   /// 队列面板：底部弹出，列出当前队列并高亮正在播的那首。
-  Future<void> _openQueue(MusicPlayer player) => showMusicQueueSheet(context, player);
+  Future<void> _openQueue() => showMusicQueueSheet(context, MusicPlayer.instance);
 
   static const _cardW = 140.0;
 

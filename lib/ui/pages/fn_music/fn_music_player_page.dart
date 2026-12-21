@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,7 +9,7 @@ import 'package:flutter/services.dart';
 import '../../../app/app_services.dart';
 import '../../../l10n/l10n.dart';
 import '../../../playback/music/music_player.dart';
-import '../../../services/fnmusic/fn_music_api.dart';
+import '../../../playback/music/music_stage_source.dart';
 import '../../core/input_mode.dart';
 import '../../core/navigation.dart' show BackIntent;
 import '../../core/ui_sounds.dart';
@@ -31,7 +32,12 @@ import 'music_now_playing_bar.dart';
 /// 点歌词行跳时间。播放中左上角返回键默认隐藏：鼠标动才出现，或从收藏按上键
 /// 把它叫出来并把焦点交给它。
 class FnMusicPlayerPage extends StatefulWidget {
-  const FnMusicPlayerPage({super.key, this.effects = false});
+  const FnMusicPlayerPage({
+    super.key,
+    this.effects = false,
+    this.source,
+    this.disposeSource = false,
+  });
 
   /// 探索版播放页：左侧多出效果列表（经典 / 专辑封面 / 星河 / 滚筒 / 星球 /
   /// 唱片）。选「经典」时就是原来的两列播放页（封面列 + 歌词 + 进度控制）；
@@ -40,20 +46,20 @@ class FnMusicPlayerPage extends StatefulWidget {
   /// 默认 false = 经典版原来的播放页（音乐首页「探索」页签进来时传 true）。
   final bool effects;
 
+  /// 播放数据源；为空时用应用主播放器（[MusicPlayer.instance]）。音频投屏
+  /// （小米妙播 / DLNA 音频）传入各自的投屏数据源，直接复用本页的版式与效果。
+  final MusicStageSource? source;
+
+  /// 页面销毁时是否一并释放外部传入的 [source]（投屏页每次弹出一份数据源）。
+  final bool disposeSource;
+
   @override
   State<FnMusicPlayerPage> createState() => _FnMusicPlayerPageState();
 }
 
 class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
-  List<LrcLine> _lrc = const [];
-  String _lrcFor = '';
-  String? _lrcError;
-  bool _lrcBusy = false;
-  FnMusicApi? _api;
-
-  /// 收藏状态：跟当前曲走，乐观更新（服务端成功后才落）。
-  bool _fav = false;
-  bool _favBusy = false;
+  late MusicStageSource _source;
+  bool _ownsSource = false;
 
   /// 进度条手动 seek 时暂停跟随真实 position，避免拖动中被 position 回写抖回去。
   Duration? _scrubbing;
@@ -82,10 +88,18 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
   @override
   void initState() {
     super.initState();
-    MusicPlayer.instance.addListener(_onPlayer);
-    _loadLrc();
+    final services = AppServicesScope.maybeRead(context);
+    final provided = widget.source;
+    if (provided != null) {
+      _source = provided;
+      _ownsSource = widget.disposeSource;
+    } else {
+      _source = MusicPlayerStageSource(player: MusicPlayer.instance, api: services?.music);
+      _ownsSource = true;
+    }
+    _source.addListener(_onSource);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && MusicPlayer.instance.current != null) _focusMain();
+      if (mounted && _source.track != null) _focusMain();
     });
     InputMode.pointerTick.addListener(_onMouseMove);
     InputMode.dpadTick.addListener(_onKeyActivity);
@@ -94,16 +108,29 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (widget.source == null && _source is MusicPlayerStageSource) {
+      // 主播放器的飞牛音乐接口随登录/切服变化：换接口后重新拉歌词与封面。
+      // 帧后再改，避免在依赖变更（build）阶段触发重建。
+      final next = AppServicesScope.maybeRead(context)?.music;
+      if (!identical((_source as MusicPlayerStageSource).api, next)) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          final s = _source;
+          if (s is MusicPlayerStageSource) s.api = AppServicesScope.maybeRead(context)?.music;
+        });
+      }
+    }
     if (_effectRestored || !widget.effects) return;
     _effectRestored = true;
-    final stored = AppServicesScope.read(context).settings.musicStageEffect;
+    final stored = AppServicesScope.maybeRead(context)?.settings.musicStageEffect ?? '';
     final parsed = MusicStageEffect.values.asNameMap()[stored];
     if (parsed != null && parsed != _effect) _effect = parsed;
   }
 
   @override
   void dispose() {
-    MusicPlayer.instance.removeListener(_onPlayer);
+    _source.removeListener(_onSource);
+    if (_ownsSource) _source.dispose();
     InputMode.pointerTick.removeListener(_onMouseMove);
     InputMode.dpadTick.removeListener(_onKeyActivity);
     _backHideTimer?.cancel();
@@ -179,14 +206,14 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
 
   void _leaveBack() {
     _unforceBack();
-    if (MusicPlayer.instance.current != null) _focusMain();
+    if (_source.track != null) _focusMain();
   }
 
   void _back() {
     if (_backNode.hasFocus || _backForced) {
       _unforceBack();
       // 焦点交还页面（进度条/悬浮条）而不是停在返回键上——返回键马上就要随页面退场。
-      if (MusicPlayer.instance.current != null) _focusMain();
+      if (_source.track != null) _focusMain();
     }
     UiSounds.play(UiSound.back);
     final focus = FocusManager.instance.primaryFocus?.context;
@@ -271,101 +298,40 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
   }
 
   int _lastBuildMs = -1;
-  String _lastFavKey = '';
+  String _lastSig = '';
 
-  void _onPlayer() {
-    final id = MusicPlayer.instance.current?.id ?? '';
-    if (id != _lrcFor) {
-      _loadLrc();
-    } else {
-      // 同一首：收藏可能在首页悬浮条上被改过，跟队列这份对齐。
-      final fav = MusicPlayer.instance.current?.favorite;
-      if (fav != null && fav != _fav && !_favBusy) _fav = fav;
-    }
-    // position 变化也走 notifyListeners（每 ~250ms 一次）；进度条/时间只在
-    // 整秒变化时才需要重画，没必要跟着内核频率整页 rebuild。换歌、收藏、
-    // 暂停态变化仍要立刻重画。
-    final ms = MusicPlayer.instance.position.inMilliseconds;
-    final sig = '$id|$_fav|${MusicPlayer.instance.paused}';
-    final tick = ms ~/ 1000 != _lastBuildMs ~/ 1000 || sig != _lastFavKey || _lastBuildMs < 0;
+  /// 数据源通知：进度每秒变化、换歌、收藏、暂停、歌词到达时重建页面；
+  /// 其余进度帧只让歌词组件自己跟着进度时钟走（见 [_LyricsView] / MusicFlowLyrics）。
+  void _onSource() {
+    if (!mounted) return;
+    final track = _source.track;
+    final id = track?.id ?? '';
+    final ms = _source.position.inMilliseconds;
+    final sig = '$id|${track?.title ?? ''}|${track?.artist ?? ''}|${track?.coverUrl ?? ''}'
+        '|${_source.favorite}|${_source.paused}|${_source.lyrics.length}|'
+        '${_source.plainLyrics.length}|${_source.lyricsLoading}';
+    final tick = ms ~/ 1000 != _lastBuildMs ~/ 1000 || sig != _lastSig || _lastBuildMs < 0;
     if (!tick) return;
     _lastBuildMs = ms;
-    _lastFavKey = sig;
-    if (mounted) setState(() {});
-  }
-
-  Future<void> _loadLrc() async {
-    final song = MusicPlayer.instance.current;
-    _lrcFor = song?.id ?? '';
-    _lrc = const [];
-    _lrcError = null;
-    _fav = song?.favorite ?? false;
-    if (_lrcFor.isEmpty) return;
-    _lrcBusy = true;
-    if (mounted) setState(() {});
-    final api = _api ??= AppServicesScope.read(context).music;
-    if (api == null) return;
-    try {
-      final raw = await api.lyric(_lrcFor);
-      if (!mounted || _lrcFor != MusicPlayer.instance.current?.id) return;
-      setState(() {
-        _lrc = parseLrc(raw);
-        _lrcBusy = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _lrcError = '$e';
-        _lrcBusy = false;
-      });
-    }
-  }
-
-  void _toggle() {
-    final player = MusicPlayer.instance;
-    // 起播失败（流打不开/超时）时主按钮变成重试：再点一次重新起播，
-    // 而不是对着失败的播放器调 toggle（什么也不会发生）。
-    if (player.failed) {
-      unawaited(player.retry());
-      return;
-    }
-    unawaited(player.toggle());
-  }
-
-  Future<void> _toggleFav() async {
-    final api = _api ?? AppServicesScope.read(context).music;
-    final song = MusicPlayer.instance.current;
-    if (api == null || song == null || _favBusy) return;
-    _favBusy = true;
-    final next = !_fav;
-    setState(() => _fav = next);
-    // 队列里那份也同步：首页悬浮条读的是 song.favorite，不同步会出现
-    // 播放页显示已收藏、悬浮条还是空心的情况。
-    MusicPlayer.instance.patchFavorite(song.id, next);
-    try {
-      await api.setFavorite(song.id, next);
-    } catch (e) {
-      if (mounted) setState(() => _fav = !next);
-      MusicPlayer.instance.patchFavorite(song.id, !next);
-      debugPrint('[fnmusic] favorite failed: $e');
-    }
-    _favBusy = false;
+    _lastSig = sig;
+    setState(() {});
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final player = MusicPlayer.instance;
-    final song = player.current;
-    if (song == null) {
-      // 队列被视频起播停掉或已放完：不给空页面。
+    final track = _source.track;
+    if (track == null) {
+      // 队列被视频起播停掉、已放完，或投屏会话结束：不给空页面。
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && Navigator.of(context).canPop()) Navigator.of(context).pop();
       });
       return const Scaffold(backgroundColor: Zc.background, body: SizedBox.expand());
     }
-    final api = _api ?? AppServicesScope.read(context).music;
-    final cover = api?.coverUrl(song.coverId, size: 1600) ?? '';
+    final cover = track.coverUrl;
+    final coverHeaders = track.coverHeaders;
+    final title = track.title.trim().isEmpty ? l10n.dlnaCastUntitled : track.title;
+    final artist = track.artist.trim().isEmpty ? track.album.trim() : track.artist.trim();
     final effects = widget.effects;
     final dynamic = effects && isDynamicStageEffect(_effect);
 
@@ -383,17 +349,19 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
       backgroundColor: Zc.background,
       body: Stack(fit: StackFit.expand, children: [
         if (dynamic)
-          MusicEffectStage(coverUrl: cover, headers: api?.coverHeaders(), effect: _effect)
+          MusicEffectStage(coverUrl: cover, headers: coverHeaders, effect: _effect)
         else if (cover.isNotEmpty)
-          HeroAmbience(url: Uri.parse(cover), headers: api?.coverHeaders()),
+          HeroAmbience(url: Uri.parse(cover), headers: coverHeaders),
         if (dynamic)
           Positioned.fill(
             child: IgnorePointer(
-              child: MusicFlowLyrics(
-                lines: _lrc,
-                player: player,
-                placeholder: _lrcBusy ? '' : (_lrcError ?? l10n.lyricsMissing),
-              ),
+              child: _source.lyrics.isEmpty && _source.plainLyrics.trim().isNotEmpty
+                  ? _PlainLyrics(text: _source.plainLyrics)
+                  : MusicFlowLyrics(
+                      lines: _source.lyrics,
+                      source: _source,
+                      placeholder: _source.lyricsLoading ? '' : (_source.lyricsError ?? l10n.lyricsMissing),
+                    ),
             ),
           )
         else
@@ -429,41 +397,42 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
                               ? ColoredBox(
                                   color: Zc.surfaceHigh,
                                   child: Icon(Icons.music_note_rounded, size: 140, color: Zc.textMuted))
-                              : NetImage(url: Uri.parse(cover), headers: api?.coverHeaders()),
+                              : NetImage(url: Uri.parse(cover), headers: coverHeaders),
                         ),
                       ),
                       const SizedBox(height: 22),
                       Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
                         Expanded(
                           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                            Text(song.title,
+                            Text(title,
                                 style: Zt.title.copyWith(fontSize: 34), maxLines: 1, overflow: TextOverflow.ellipsis),
                             const SizedBox(height: 6),
-                            Text(song.artist,
+                            Text(artist,
                                 style: Zt.body.copyWith(color: Zc.textMuted),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis),
                           ]),
                         ),
-                        _roundButton(
-                          icon: _fav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                          color: _fav ? const Color(0xFFFF5A76) : Colors.white.withValues(alpha: 0.85),
-                          onSelect: _toggleFav,
-                          // 收藏在右上角，再往上就是左上角那个平时藏着的返回键：
-                          // 按上键把返回键叫出来并把焦点交给它。
-                          onKey: (event) {
-                            if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.arrowUp) {
-                              _focusBack();
-                              return KeyEventResult.handled;
-                            }
-                            return KeyEventResult.ignored;
-                          },
-                        ),
+                        if (_source.canFavorite)
+                          _roundButton(
+                            icon: _source.favorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                            color: _source.favorite ? const Color(0xFFFF5A76) : Colors.white.withValues(alpha: 0.85),
+                            onSelect: _source.toggleFavorite,
+                            // 收藏在右上角，再往上就是左上角那个平时藏着的返回键：
+                            // 按上键把返回键叫出来并把焦点交给它。
+                            onKey: (event) {
+                              if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.arrowUp) {
+                                _focusBack();
+                                return KeyEventResult.handled;
+                              }
+                              return KeyEventResult.ignored;
+                            },
+                          ),
                       ]),
                       const SizedBox(height: 20),
-                      _seekRow(player, song),
+                      _seekRow(),
                       const SizedBox(height: 8),
-                      if (song.codec.isNotEmpty)
+                      if (track.codec.isNotEmpty)
                         Align(
                           alignment: Alignment.topCenter,
                           child: Container(
@@ -473,17 +442,17 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
                               borderRadius: BorderRadius.circular(8),
                               border: Border.all(color: Colors.white.withValues(alpha: 0.2), width: 1),
                             ),
-                            child: Text(song.codec.toUpperCase(),
+                            child: Text(track.codec.toUpperCase(),
                                 style: Zt.caption.copyWith(fontSize: 15, color: Colors.white70, letterSpacing: 1.2)),
                           ),
                         ),
                       const SizedBox(height: 10),
-                      _controls(l10n, player),
+                      _controls(l10n),
                     ],
                   ),
                 ),
                 const SizedBox(width: 64),
-                SizedBox(width: lyricsW, child: _lyrics(l10n, player)),
+                SizedBox(width: lyricsW, child: _lyrics(l10n)),
               ]),
             ),
           );
@@ -498,25 +467,14 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: _barMaxW),
                 child: ValueListenableBuilder<Duration>(
-                  valueListenable: player.progressListenable,
+                  valueListenable: _source.progressListenable,
                   builder: (context, _, _) {
-                    final cur = MusicPlayer.instance;
-                    final s = cur.current;
                     return MusicNowPlayingBar(
-                      song: s,
-                      api: api,
-                      player: cur,
-                      lrcLines: _lrc,
-                      lrcFor: _lrcFor,
-                      requestLrc: _loadLrc,
-                      onToggle: s == null ? null : _toggle,
-                      onPrev: s != null && cur.hasPrev ? () => unawaited(cur.previous()) : null,
-                      onNext: s != null && cur.hasNext ? () => unawaited(cur.next()) : null,
-                      onSeekEnd: (d) => cur.seekTo(d),
-                      onFavorite: s == null ? null : () => unawaited(_toggleFav()),
-                      onCycleRepeat: () => cur.cycleRepeat(),
-                      onQueue: () => showMusicQueueSheet(context, cur),
-                      onSelect: s == null ? null : () => _selectEffect(MusicStageEffect.classic),
+                      source: _source,
+                      onSelect: () => _selectEffect(MusicStageEffect.classic),
+                      onQueue: _source.canQueue
+                          ? () => showMusicQueueSheet(context, MusicPlayer.instance)
+                          : null,
                       playFocusNode: _barPlayNode,
                     );
                   },
@@ -550,8 +508,8 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
     final wasDynamic = widget.effects && isDynamicStageEffect(_effect);
     // 记住探索版播放页上次用的效果，下次进来默认沿用。
     if (widget.effects) {
-      final services = AppServicesScope.read(context);
-      if (services.settings.musicStageEffect != effect.name) {
+      final services = AppServicesScope.maybeRead(context);
+      if (services != null && services.settings.musicStageEffect != effect.name) {
         unawaited(services.updateSettings(services.settings.copyWith(musicStageEffect: effect.name)));
       }
     }
@@ -559,7 +517,7 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
     final nowDynamic = widget.effects && isDynamicStageEffect(effect);
     if (wasDynamic == nowDynamic) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || MusicPlayer.instance.current == null) return;
+      if (!mounted || _source.track == null) return;
       // 视图切换卸载了原来聚焦的控件（进度条 / 悬浮条）时，焦点会掉回路由
       // FocusScope，遥控器确认键就落空了：这时收回给新视图的主控件。
       // 焦点还在左侧效果列表上时不抢——点完/按完 ↑↓ 要能接着切换。
@@ -571,19 +529,23 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
 
   // ---- 歌词 ---------------------------------------------------------------
 
-  Widget _lyrics(L10n l10n, MusicPlayer player) {
-    if (_lrc.isEmpty) {
+  Widget _lyrics(L10n l10n) {
+    final plain = _source.plainLyrics.trim();
+    if (_source.lyrics.isEmpty) {
+      if (_source.lyricsLoading) {
+        return const Center(child: CircularProgressIndicator(strokeWidth: 3));
+      }
+      if (plain.isNotEmpty) return _PlainLyrics(text: plain);
       return Center(
-        child: _lrcBusy
-            ? const CircularProgressIndicator(strokeWidth: 3)
-            : Text(_lrcError ?? l10n.lyricsMissing, style: Zt.body.copyWith(color: Zc.textMuted)),
+        child: Text(_source.lyricsError ?? l10n.lyricsMissing, style: Zt.body.copyWith(color: Zc.textMuted)),
       );
     }
     // 拖动进度条时用临时位置预览高亮行；松手回到进度时钟。
     return _LyricsView(
-      key: ObjectKey(_lrc),
-      lines: _lrc,
-      player: player,
+      key: ObjectKey(_source.lyrics),
+      lines: _source.lyrics,
+      progress: _source.progressListenable,
+      onSeek: _source.seekTo,
       position: _scrubbing,
     );
   }
@@ -615,11 +577,9 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
   }
 
   /// 进度行：0:48 ——— 4:24，Left/Right 在进度条上逐秒。
-  Widget _seekRow(MusicPlayer player, FnMusicSong song) {
-    final duration = player.effectiveDuration > Duration.zero
-        ? player.effectiveDuration
-        : Duration(seconds: song.duration.round());
-    final raw = _scrubbing ?? player.position;
+  Widget _seekRow() {
+    final duration = _source.duration;
+    final raw = _scrubbing ?? _source.position;
     final position = raw < Duration.zero
         ? Duration.zero
         : raw > duration
@@ -633,14 +593,14 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
           focusNode: _seekNode,
           position: position,
           duration: duration,
-          onToggle: _toggle,
+          onToggle: _source.togglePlay,
           onScrub: (d) {
             _scrubbing = d;
             if (mounted) setState(() {});
           },
           onScrubEnd: (d) {
             _scrubbing = null;
-            player.seekTo(d);
+            _source.seekTo(d);
             if (mounted) setState(() {});
           },
         ),
@@ -650,60 +610,65 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
     ]);
   }
 
-  /// 底部控制行：重播 / 上一首 / 播放暂停（大圆钮）/ 下一首 / 静音。
-  Widget _controls(L10n l10n, MusicPlayer player) {
-    return Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-      _roundButton(
-        icon: Icons.replay_rounded,
-        onSelect: () => unawaited(MusicPlayer.instance.restart()),
-      ),
-      const SizedBox(width: 26),
-      _roundButton(
-        icon: Icons.skip_previous_rounded,
-        onSelect: player.hasPrev ? () => unawaited(MusicPlayer.instance.previous()) : () {},
-      ),
-      const SizedBox(width: 26),
-      // 主按钮只在静止底上略亮一档；选中/聚焦态和旁边的小圆钮同一套玻璃样式
-      // （半透明白 + 细亮边），不做实心白圆——那和其余按钮的反馈不一致。
-      // 选中态之前太亮（底 0.24 + 光晕 0.22），压在模糊封面上像一盏灯；收到和
-      // 小圆钮同级（底 0.16 / 边 0.42 / 光晕 0.10），图标也不再用纯白。
-      TvFocusable(
-        focusNode: _playNode,
-        onSelect: _toggle,
-        builder: (context, focused) => AnimatedContainer(
-          duration: Zm.fast,
-          width: 104,
-          height: 104,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: Colors.white.withValues(alpha: focused ? 0.16 : 0.10),
-            border: Border.all(color: Colors.white.withValues(alpha: focused ? 0.42 : 0.16), width: 1.2),
-            boxShadow: focused
-                ? [BoxShadow(color: Colors.white.withValues(alpha: 0.10), blurRadius: 20, offset: const Offset(0, 4))]
-                : const [BoxShadow(color: Color(0x33000000), blurRadius: 20, offset: Offset(0, 8))],
-          ),
-          child: Icon(
-            player.failed
-                ? Icons.refresh_rounded
-                : player.paused
-                ? Icons.play_arrow_rounded
-                : Icons.pause_rounded,
-            size: 56,
-            color: focused ? Colors.white.withValues(alpha: 0.92) : Colors.white70,
-          ),
+  /// 底部控制行：重播 / 上一首 / 播放暂停（大圆钮）/ 下一首 / 音量。
+  /// 投屏音频没有的能力（来回切歌、调音量等）整颗不渲染，焦点也不会落空。
+  Widget _controls(L10n l10n) {
+    final children = <Widget>[];
+    void gap() {
+      if (children.isNotEmpty) children.add(const SizedBox(width: 26));
+    }
+
+    if (_source.canRestart) {
+      gap();
+      children.add(_roundButton(icon: Icons.replay_rounded, onSelect: _source.restart));
+    }
+    if (_source.hasPrev) {
+      gap();
+      children.add(_roundButton(icon: Icons.skip_previous_rounded, onSelect: _source.previous));
+    }
+    gap();
+    // 主按钮只在静止底上略亮一档；选中/聚焦态和旁边的小圆钮同一套玻璃样式
+    // （半透明白 + 细亮边），不做实心白圆——那和其余按钮的反馈不一致。
+    // 选中态之前太亮（底 0.24 + 光晕 0.22），压在模糊封面上像一盏灯；收到和
+    // 小圆钮同级（底 0.16 / 边 0.42 / 光晕 0.10），图标也不再用纯白。
+    children.add(TvFocusable(
+      focusNode: _playNode,
+      onSelect: _source.togglePlay,
+      builder: (context, focused) => AnimatedContainer(
+        duration: Zm.fast,
+        width: 104,
+        height: 104,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: Colors.white.withValues(alpha: focused ? 0.16 : 0.10),
+          border: Border.all(color: Colors.white.withValues(alpha: focused ? 0.42 : 0.16), width: 1.2),
+          boxShadow: focused
+              ? [BoxShadow(color: Colors.white.withValues(alpha: 0.10), blurRadius: 20, offset: const Offset(0, 4))]
+              : const [BoxShadow(color: Color(0x33000000), blurRadius: 20, offset: Offset(0, 8))],
+        ),
+        child: Icon(
+          _source.failed
+              ? Icons.refresh_rounded
+              : _source.paused
+              ? Icons.play_arrow_rounded
+              : Icons.pause_rounded,
+          size: 56,
+          color: focused ? Colors.white.withValues(alpha: 0.92) : Colors.white70,
         ),
       ),
-      const SizedBox(width: 26),
-      _roundButton(
-        icon: Icons.skip_next_rounded,
-        onSelect: player.hasNext ? () => unawaited(MusicPlayer.instance.next()) : () {},
-      ),
-      const SizedBox(width: 26),
+    ));
+    if (_source.hasNext) {
+      gap();
+      children.add(_roundButton(icon: Icons.skip_next_rounded, onSelect: _source.next));
+    }
+    if (_source.canVolume) {
+      gap();
       // 音量：点一下弹出/收起横向滑块，展开时 ←/→（含按住）调音量（见
       // VolumeControl）。弹层贴着钮的正上方，不往下弹——控制行已经贴底，
       // 往下会被窗口底边裁掉。
-      VolumeControl(player: player),
-    ]);
+      children.add(VolumeControl(source: _source));
+    }
+    return Row(mainAxisAlignment: MainAxisAlignment.center, children: children);
   }
 
   static String _clock(Duration d) {
@@ -713,14 +678,56 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
   }
 }
 
+/// 无时间轴的纯文本歌词（手机内嵌的 mLrc 或 DLNA 元数据匹配到的歌词没有
+/// 时间戳时）：整段居中、可滚动，不假装能跟唱。
+class _PlainLyrics extends StatelessWidget {
+  const _PlainLyrics({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, box) => ScrollConfiguration(
+        behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+        child: SingleChildScrollView(
+          padding: EdgeInsets.symmetric(vertical: box.maxHeight * 0.28, horizontal: 24),
+          child: Center(
+            child: Text(
+              text,
+              textAlign: TextAlign.center,
+              style: Zt.body.copyWith(
+                fontSize: 26,
+                height: 1.7,
+                color: Colors.white.withValues(alpha: 0.86),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// 歌词视图：当前行放大提亮并自动滚到中央，滚轮/拖动可自由翻看。
 class _LyricsView extends StatefulWidget {
-  const _LyricsView({super.key, required this.lines, required this.player, this.position});
+  const _LyricsView({
+    super.key,
+    required this.lines,
+    required this.progress,
+    required this.onSeek,
+    this.position,
+  });
 
   final List<LrcLine> lines;
-  final MusicPlayer player;
 
-  /// 拖动进度条时的临时位置；为空时听 [MusicPlayer.progressListenable]。
+  /// 播放进度时钟；为空时听它。
+  final ValueListenable<Duration> progress;
+
+  /// 点歌词行跳到该行时间。
+  final ValueChanged<Duration> onSeek;
+
+  /// 拖动进度条时的临时位置；为空时听 [progress]。
   final Duration? position;
 
   @override
@@ -769,16 +776,16 @@ class _LyricsViewState extends State<_LyricsView> {
   @override
   void initState() {
     super.initState();
-    _lastPos = widget.position ?? widget.player.progressListenable.value;
+    _lastPos = widget.position ?? widget.progress.value;
     _current = _idxAt(_lastPos);
-    widget.player.progressListenable.addListener(_onProgress);
+    widget.progress.addListener(_onProgress);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _follow(_current, animate: false);
     });
   }
 
   void _onProgress() {
-    final pos = widget.position ?? widget.player.progressListenable.value;
+    final pos = widget.position ?? widget.progress.value;
     _applyPosition(pos);
   }
 
@@ -805,22 +812,22 @@ class _LyricsViewState extends State<_LyricsView> {
   @override
   void didUpdateWidget(_LyricsView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.player != widget.player) {
-      oldWidget.player.progressListenable.removeListener(_onProgress);
-      widget.player.progressListenable.addListener(_onProgress);
+    if (oldWidget.progress != widget.progress) {
+      oldWidget.progress.removeListener(_onProgress);
+      widget.progress.addListener(_onProgress);
     }
     // 拖动进度条时 widget.position 变了：先跟到那里；松手后回到进度时钟。
     final explicit = widget.position;
     if (explicit != null) {
       _applyPosition(explicit);
     } else if (widget.position == null && oldWidget.position != null) {
-      _applyPosition(widget.player.progressListenable.value);
+      _applyPosition(widget.progress.value);
     }
   }
 
   @override
   void dispose() {
-    widget.player.progressListenable.removeListener(_onProgress);
+    widget.progress.removeListener(_onProgress);
     _controller.dispose();
     super.dispose();
   }
@@ -882,7 +889,7 @@ class _LyricsViewState extends State<_LyricsView> {
                 final on = i == _current;
                 return GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onTap: () => widget.player.seekTo(widget.lines[i].time),
+                  onTap: () => widget.onSeek(widget.lines[i].time),
                   child: SizedBox(
                     height: _lineH(i),
                     child: Align(
@@ -933,7 +940,7 @@ class _SeekBar extends StatefulWidget {
   /// 父页面持有焦点（进页面默认聚焦在进度条上）。
   final FocusNode? focusNode;
 
-  /// OK / Enter / 空格 = 播放/暂停（父页面的 [_FnMusicPlayerPageState._toggle]）。
+  /// OK / Enter / 空格 = 播放/暂停（数据源的 togglePlay）。
   final VoidCallback onToggle;
 
   @override
