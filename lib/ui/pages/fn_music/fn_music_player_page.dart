@@ -58,8 +58,10 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
   /// 进度条手动 seek 时暂停跟随真实 position，避免拖动中被 position 回写抖回去。
   Duration? _scrubbing;
 
-  /// 左侧效果列表当前选中项。默认经典播放页。
+  /// 左侧效果列表当前选中项。默认经典播放页，进入探索版播放页时从本地设置
+  /// 恢复上次用过的效果（[AppSettings.musicStageEffect]）。
   MusicStageEffect _effect = MusicStageEffect.classic;
+  bool _effectRestored = false;
 
   /// 动态效果模式下底部悬浮条的播放/暂停钮焦点节点。
   final _barPlayNode = FocusNode(debugLabel: 'fnmusic-bar-play');
@@ -87,6 +89,16 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
     });
     InputMode.pointerTick.addListener(_onMouseMove);
     InputMode.dpadTick.addListener(_onKeyActivity);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_effectRestored || !widget.effects) return;
+    _effectRestored = true;
+    final stored = AppServicesScope.read(context).settings.musicStageEffect;
+    final parsed = MusicStageEffect.values.asNameMap()[stored];
+    if (parsed != null && parsed != _effect) _effect = parsed;
   }
 
   @override
@@ -536,6 +548,13 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
   void _selectEffect(MusicStageEffect effect) {
     if (effect == _effect || !mounted) return;
     final wasDynamic = widget.effects && isDynamicStageEffect(_effect);
+    // 记住探索版播放页上次用的效果，下次进来默认沿用。
+    if (widget.effects) {
+      final services = AppServicesScope.read(context);
+      if (services.settings.musicStageEffect != effect.name) {
+        unawaited(services.updateSettings(services.settings.copyWith(musicStageEffect: effect.name)));
+      }
+    }
     setState(() => _effect = effect);
     final nowDynamic = widget.effects && isDynamicStageEffect(effect);
     if (wasDynamic == nowDynamic) return;

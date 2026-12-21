@@ -95,6 +95,7 @@ final class AppSettings {
     this.musicPass = '',
     this.musicToken = '',
     this.musicDeviceId = '',
+    this.musicStageEffect = 'classic',
   });
 
   final String seerrUrl;
@@ -170,6 +171,10 @@ final class AppSettings {
   final String musicToken;
   final String musicDeviceId;
 
+  /// 探索版播放页上次选中的背景效果（MusicStageEffect.name 字符串），
+  /// 下次进探索版播放页默认沿用；未知值回退 classic。
+  final String musicStageEffect;
+
   bool get musicConfigured => musicUrl.trim().isNotEmpty && musicToken.trim().isNotEmpty;
 
   List<(String, String)> homeCollectionsOf(String userId) => homeCollections[userId] ?? const [];
@@ -231,6 +236,7 @@ final class AppSettings {
     String? musicPass,
     String? musicToken,
     String? musicDeviceId,
+    String? musicStageEffect,
   }) =>
       AppSettings(
         seerrUrl: seerrUrl ?? this.seerrUrl,
@@ -269,6 +275,7 @@ final class AppSettings {
         musicPass: musicPass ?? this.musicPass,
         musicToken: musicToken ?? this.musicToken,
         musicDeviceId: musicDeviceId ?? this.musicDeviceId,
+        musicStageEffect: musicStageEffect ?? this.musicStageEffect,
       );
 
   static Future<bool> exist() async => (await SharedPreferences.getInstance()).containsKey(_key);
@@ -329,6 +336,7 @@ final class AppSettings {
         musicPass: j['musicPass'] as String? ?? '',
         musicToken: j['musicToken'] as String? ?? '',
         musicDeviceId: j['musicDeviceId'] as String? ?? '',
+        musicStageEffect: j['musicStageEffect'] as String? ?? 'classic',
       );
     } catch (_) {
       return AppSettings(cardTrailers: !Host.isAndroid);
@@ -379,6 +387,7 @@ final class AppSettings {
         'musicPass': musicPass,
         'musicToken': musicToken,
         'musicDeviceId': musicDeviceId,
+        'musicStageEffect': musicStageEffect,
       }),
     );
   }

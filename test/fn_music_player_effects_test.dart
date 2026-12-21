@@ -1,11 +1,12 @@
 /// 飞牛音乐播放页「探索版：经典舞台 + 动效切换」的回归测试：
-/// - 左侧效果列表：六项效果（经典 / 专辑封面 / 星河 / 滚筒 / 星球 / 唱片），
+/// - 左侧效果列表：七项效果（经典 / 专辑封面 / 星河 / 滚筒 / 星球 / 唱片 / 音域回响），
 ///   默认选中「经典」——就是原来的两列播放页（封面列 + 歌词 + 进度控制）；
 /// - 选中动态背景效果后不再显示经典播放页：换成粒子舞台（MusicEffectStage）+
 ///   独立流光歌词（MusicFlowLyrics）+ 经典首页同款悬浮控制条
 ///   （MusicNowPlayingBar），切回「经典」恢复原版式；
 /// - 选中态样式：选中项白字放大（21）、未选中项缩小且半透明（16）；
-/// - 点击/↑↓ 能在六项之间循环切换；切歌时舞台封面跟着当前歌曲走；
+/// - 点击/↑↓ 能在七项之间循环切换；切歌时舞台封面跟着当前歌曲走；
+/// - 探索版记住上次选中的效果（AppSettings.musicStageEffect），下次打开默认沿用；
 /// - 经典版播放页（effects=false）与首页页签分流不受影响。
 library;
 
@@ -127,23 +128,26 @@ Finder get _classicCover => find.byType(AspectRatio);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  SharedPreferences.setMockInitialValues(<String, Object>{});
+  // 每个用例前重置本地设置：上一个用例选的效果不能漏给下一个用例恢复。
+  setUp(() {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+  });
 
   tearDown(() async {
     await MusicPlayer.instance.clear();
     MusicPlayer.instance.debugPinPosition(Duration.zero);
   });
 
-  testWidgets('探索版左侧效果列表：六项效果、默认经典=原两列播放页，左距让出列表', (tester) async {
+  testWidgets('探索版左侧效果列表：七项效果、默认经典=原两列播放页，左距让出列表', (tester) async {
     final backend = _Backend(_lrc);
     final services = await _services(backend);
     MusicPlayer.instance.debugSeedQueue([_songOf(1)], api: services.music);
     await _pumpApp(tester, services, const FnMusicPlayerPage(effects: true));
     await tester.pumpAndSettle();
 
-    // 六项效果名都在左侧列表里，各出现一次。
+    // 七项效果名都在左侧列表里，各出现一次。
     expect(find.byType(MusicEffectSwitcher), findsOneWidget);
-    for (final label in ['经典', '专辑封面', '星河', '滚筒', '星球', '唱片']) {
+    for (final label in ['经典', '专辑封面', '星河', '滚筒', '星球', '唱片', '音域回响']) {
       expect(find.text(label), findsOneWidget, reason: '效果列表缺少「$label」');
     }
 
@@ -203,6 +207,7 @@ void main() {
       '滚筒': MusicStageEffect.tunnel,
       '星球': MusicStageEffect.planet,
       '唱片': MusicStageEffect.vinyl,
+      '音域回响': MusicStageEffect.soundField,
     }.entries) {
       await tester.tap(find.text(entry.key));
       await tester.pumpAndSettle();
@@ -212,7 +217,7 @@ void main() {
       expect(_classicCover, findsNothing);
     }
 
-    // 点击后焦点留在左侧列表：↓ 从「唱片」绕回「经典」，恢复经典播放页。
+    // 点击后焦点留在左侧列表：↓ 从「音域回响」绕回「经典」，恢复经典播放页。
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pumpAndSettle();
     expect(_effectStyle(tester, '经典').fontSize, 21);
@@ -223,10 +228,10 @@ void main() {
     expect(_classicCover, findsOneWidget);
     expect(find.text('正在唱的这句'), findsOneWidget);
 
-    // 焦点仍在列表：↑ 从「经典」绕回「唱片」（五项动态效果里的最后一项）。
+    // 焦点仍在列表：↑ 从「经典」绕回「音域回响」（六项动态效果里的最后一项）。
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
     await tester.pumpAndSettle();
-    expect(_stageEffect(tester), MusicStageEffect.vinyl);
+    expect(_stageEffect(tester), MusicStageEffect.soundField);
     expect(find.byType(MusicFlowLyrics), findsOneWidget);
     expect(_classicCover, findsNothing);
     await _drain(tester);
@@ -295,6 +300,80 @@ void main() {
     // 逻辑窗口 1280×960：经典版左右各 72 的 padding，封面列贴 72 起。
     expect(tester.getRect(_classicCover.first).left, moreOrLessEquals(72));
     expect(find.text('专辑封面'), findsNothing);
+    await _drain(tester);
+  });
+
+  testWidgets('探索版记住上次所选效果：切换即写入设置，再次打开默认恢复该效果', (tester) async {
+    final backend = _Backend(_lrc);
+    final first = await _services(backend);
+    MusicPlayer.instance.debugSeedQueue([_songOf(1)], api: first.music);
+    await _pumpApp(tester, first, const FnMusicPlayerPage(effects: true));
+    await tester.pumpAndSettle();
+
+    // 选「音域回响」：不仅切舞台，还要写进本地设置。
+    await tester.tap(find.text('音域回响'));
+    await tester.pumpAndSettle();
+    expect(_stageEffect(tester), MusicStageEffect.soundField);
+    expect(first.settings.musicStageEffect, 'soundField');
+    final prefs = await SharedPreferences.getInstance();
+    expect(jsonDecode(prefs.getString('app.settings.v2')!)['musicStageEffect'], 'soundField',
+        reason: '效果选择要落盘，下次启动还能恢复');
+    await _drain(tester);
+
+    // 下次打开探索版播放页：默认停在「音域回响」，直接渲染动态舞台。
+    final second = await _services(backend);
+    MusicPlayer.instance.debugSeedQueue([_songOf(1)], api: second.music);
+    await _pumpApp(tester, second, const FnMusicPlayerPage(effects: true));
+    await tester.pumpAndSettle();
+    expect(find.byType(MusicEffectSwitcher), findsOneWidget);
+    expect(_stageEffect(tester), MusicStageEffect.soundField);
+    expect(_effectStyle(tester, '音域回响').fontSize, 21, reason: '恢复的效果应是选中态');
+    expect(_effectStyle(tester, '经典').fontSize, 16);
+    expect(_classicCover, findsNothing, reason: '恢复了动态效果就不显示经典封面列');
+    expect(find.byType(MusicFlowLyrics), findsOneWidget);
+    expect(find.byType(MusicNowPlayingBar), findsOneWidget);
+    await _drain(tester);
+  });
+
+  testWidgets('探索版切回经典也记住；未知取值回退经典；经典版播放页不读不写效果设置', (tester) async {
+    final backend = _Backend(_lrc);
+    final services = await _services(backend);
+    await services.updateSettings(services.settings.copyWith(musicStageEffect: 'soundField'));
+    MusicPlayer.instance.debugSeedQueue([_songOf(1)], api: services.music);
+    await _pumpApp(tester, services, const FnMusicPlayerPage(effects: true));
+    await tester.pumpAndSettle();
+    expect(_stageEffect(tester), MusicStageEffect.soundField, reason: '进页面即恢复上次的动态效果');
+
+    // 切回「经典」：恢复两列播放页，并把 classic 写回设置。
+    await tester.tap(find.text('经典'));
+    await tester.pumpAndSettle();
+    expect(find.byType(MusicEffectStage), findsNothing);
+    expect(find.byType(HeroAmbience), findsOneWidget);
+    expect(_classicCover, findsOneWidget);
+    expect(services.settings.musicStageEffect, 'classic');
+    await _drain(tester);
+
+    // 设置里存了无法识别的值：回退到经典，不崩也不空白。
+    final bad = await _services(backend);
+    await bad.updateSettings(bad.settings.copyWith(musicStageEffect: 'not-an-effect'));
+    MusicPlayer.instance.debugSeedQueue([_songOf(1)], api: bad.music);
+    await _pumpApp(tester, bad, const FnMusicPlayerPage(effects: true));
+    await tester.pumpAndSettle();
+    expect(_effectStyle(tester, '经典').fontSize, 21);
+    expect(find.byType(MusicEffectStage), findsNothing);
+    expect(_classicCover, findsOneWidget);
+    await _drain(tester);
+
+    // 经典版播放页（effects=false）：既不会恢复动态效果，也不会改写这个设置。
+    final classic = await _services(backend);
+    await classic.updateSettings(classic.settings.copyWith(musicStageEffect: 'soundField'));
+    MusicPlayer.instance.debugSeedQueue([_songOf(1)], api: classic.music);
+    await _pumpApp(tester, classic, const FnMusicPlayerPage());
+    await tester.pumpAndSettle();
+    expect(find.byType(MusicEffectStage), findsNothing);
+    expect(find.byType(HeroAmbience), findsOneWidget);
+    expect(_classicCover, findsOneWidget);
+    expect(classic.settings.musicStageEffect, 'soundField', reason: '经典版不写效果设置');
     await _drain(tester);
   });
 

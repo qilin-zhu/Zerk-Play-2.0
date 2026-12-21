@@ -15,6 +15,7 @@ extension MusicStageEffectLabel on MusicStageEffect {
         MusicStageEffect.tunnel => l10n.musicEffectTunnel,
         MusicStageEffect.planet => l10n.musicEffectPlanet,
         MusicStageEffect.vinyl => l10n.musicEffectVinyl,
+        MusicStageEffect.soundField => l10n.musicEffectSoundField,
       };
 }
 
