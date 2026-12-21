@@ -27,11 +27,15 @@ import '../../playback/dlna/cast_player.dart';
 import '../../playback/playback_bus.dart';
 import '../../ui/core/navigation.dart';
 import '../../ui/core/playback_launcher.dart';
+import '../fnmusic/fn_music_api.dart';
 import 'nva.dart';
 import 'renderer.dart';
 
 final class DlnaService {
-  DlnaService();
+  DlnaService({this.music});
+
+  /// 取当前飞牛音乐接口（没配置/未登录时返回 null）；投屏音频匹配歌词用。
+  final FnMusicApi? Function()? music;
 
   static const _uuidKey = 'dlna.uuid';
 
@@ -143,6 +147,9 @@ final class DlnaService {
         return;
       }
       final source = _cast?.now.value?.source ?? '';
+      // 歌词匹配用飞牛音乐接口；没配置或没登录就不试，免得每次都打一串 401。
+      final api = music?.call();
+      final castMusic = api != null && (api.token ?? '').isNotEmpty ? api : null;
       final route = PageRouteBuilder<void>(
         settings: const RouteSettings(name: 'dlna/cast'),
         opaque: true,
@@ -150,6 +157,7 @@ final class DlnaService {
         pageBuilder: (context, animation, secondary) => DlnaCastPage(
           cast: _cast!,
           sourceName: source,
+          music: castMusic,
           danmaku: _nva?.danmaku,
           danmakuOn: _nva?.danmakuOn,
           onExit: () => unawaited(_endCast()),

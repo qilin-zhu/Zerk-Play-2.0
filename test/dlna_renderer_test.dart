@@ -10,6 +10,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zerk_play/services/dlna/description.dart';
+import 'package:zerk_play/services/dlna/didl.dart';
 import 'package:zerk_play/services/dlna/renderer.dart';
 import 'package:zerk_play/services/dlna/ssdp.dart';
 import 'package:zerk_play/services/dlna/xml.dart';
@@ -29,10 +30,13 @@ final class _FakeOutput implements DlnaOutput {
   bool muted = false;
   int volume = 100;
 
+  DidlMeta? meta;
+
   @override
-  Future<void> play(Uri uri, {Uri? audio, String? title}) async {
+  Future<void> play(Uri uri, {Uri? audio, String? title, DidlMeta? meta}) async {
     calls.add('play');
     this.uri = uri;
+    this.meta = meta;
     playing = true;
     loaded = true;
   }
@@ -282,6 +286,30 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 50));
       final stopped = await call('AVTransport', 'GetTransportInfo', '<InstanceID>0</InstanceID>');
       expect(stopped, contains('STOPPED'));
+    });
+
+    test('DLNA 音频元数据：标题/歌手/专辑/时长/音频类型解析后带给播放端', () async {
+      const didl = '&lt;DIDL-Lite&gt;&lt;item&gt;'
+          '&lt;dc:title&gt;晴天&lt;/dc:title&gt;'
+          '&lt;upnp:artist&gt;周杰伦&lt;/upnp:artist&gt;'
+          '&lt;upnp:album&gt;叶惠美&lt;/upnp:album&gt;'
+          '&lt;upnp:class&gt;object.item.audioItem.musicTrack&lt;/upnp:class&gt;'
+          '&lt;res protocolInfo="http-get:*:audio/mpeg:*" duration="0:04:29.000"&gt;'
+          'http://192.168.1.9/song.mp3&lt;/res&gt;'
+          '&lt;/item&gt;&lt;/DIDL-Lite&gt;';
+      await call('AVTransport', 'SetAVTransportURI',
+          '<InstanceID>0</InstanceID><CurrentURI>http://192.168.1.9/song.mp3</CurrentURI>'
+              '<CurrentURIMetaData>$didl</CurrentURIMetaData>');
+      await call('AVTransport', 'Play', '<InstanceID>0</InstanceID>');
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      final m = output.meta;
+      expect(m, isNotNull);
+      expect(m!.title, '晴天');
+      expect(m.artist, '周杰伦');
+      expect(m.album, '叶惠美');
+      expect(m.duration, const Duration(minutes: 4, seconds: 29));
+      expect(m.isAudio, isTrue);
     });
 
     test('暂停后再 Play 是续播，不重建播放器', () async {

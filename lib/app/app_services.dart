@@ -75,7 +75,7 @@ final class AppServices extends ChangeNotifier {
 
   /// DLNA 接收端。开启投屏后它在局域网里广播自己，控制点投过来的 URL
   /// 交给它自己的播放器，和 Emby 播放会话无关。
-  final dlna = DlnaService();
+  late final DlnaService dlna = DlnaService(music: () => music);
 
   AppSettings _settings;
   AppSettings get settings => _settings;

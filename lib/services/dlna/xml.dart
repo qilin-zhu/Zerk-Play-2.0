@@ -45,6 +45,14 @@ String? xmlText(String xml, String tag) {
   return xmlUnescape(m.group(1)!);
 }
 
+/// 取所有 `<tag>…</tag>` 里的文本（按出现顺序，去首尾空白）。
+///
+/// 歌手的 `<upnp:artist>` 可能出现多个，[xmlText] 只取第一个不够用。
+List<String> xmlTexts(String xml, String tag) {
+  final re = RegExp('<$tag(?:\\s[^>]*)?>([\\s\\S]*?)</$tag>', caseSensitive: false);
+  return [for (final m in re.allMatches(xml)) xmlUnescape(m.group(1)!).trim()];
+}
+
 /// 直接从 XML 里挖 `dc:title`（控制点给的 DIDL-Lite 元数据）。
 String? didlTitle(String? metadata) {
   if (metadata == null || metadata.isEmpty) return null;

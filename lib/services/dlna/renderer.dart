@@ -18,6 +18,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import 'description.dart';
+import 'didl.dart';
 import 'multicast_lock.dart';
 import 'ssdp.dart';
 import 'xml.dart';
@@ -28,7 +29,9 @@ abstract interface class DlnaOutput {
   /// 起播（或换片）。换片要先停掉上一部。
   ///
   /// [audio] 是独立音轨：B站的 DASH 音视频分成两条流，只给视频那条会没声音。
-  Future<void> play(Uri uri, {Uri? audio, String? title});
+  /// [meta] 是 DIDL-Lite 解析出的曲目信息（DLNA 音频投屏的歌词匹配用），
+  /// B站投屏等没有的传 null。
+  Future<void> play(Uri uri, {Uri? audio, String? title, DidlMeta? meta});
 
   Future<void> resume();
 
@@ -143,6 +146,7 @@ final class DlnaRenderer {
   String _nextMetadata = '';
   bool _starting = false;
   String? _title;
+  DidlMeta _meta = const DidlMeta();
   int _volume = 100;
   bool _muted = false;
 
@@ -294,6 +298,7 @@ final class DlnaRenderer {
     });
     _uri = null;
     _metadata = '';
+    _meta = const DidlMeta();
     _nextUri = null;
     _nextMetadata = '';
     _starting = false;
@@ -450,7 +455,8 @@ final class DlnaRenderer {
         final sameAsPlaying = uri == _uri && output.active;
         _uri = uri;
         _metadata = meta;
-        _title = didlTitle(meta);
+        _meta = parseDidlMeta(meta);
+        _title = _meta.title ?? didlTitle(meta);
         if (!sameAsPlaying) {
           unawaited(output.stop().catchError((Object e) => log('换片前停止失败：$e')));
         }
@@ -558,11 +564,12 @@ final class DlnaRenderer {
     _starting = true;
     _notify('AVTransport');
     try {
-      await output.play(Uri.parse(uri), title: _title);
+      await output.play(Uri.parse(uri), title: _title, meta: _meta);
     } on Object catch (e) {
       log('起播失败：$e');
       _starting = false;
       _uri = null;
+      _meta = const DidlMeta();
       _notify('AVTransport');
       return;
     }

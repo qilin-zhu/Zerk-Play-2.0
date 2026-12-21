@@ -16,6 +16,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../services/dlna/didl.dart';
 import '../../services/dlna/nva_player.dart';
 import '../../services/dlna/renderer.dart';
 import '../trailer/trailer_player.dart';
@@ -68,7 +69,7 @@ final class DlnaCast implements DlnaOutput, NvaPlayer {
   Duration get duration => _player?.state.value.duration ?? Duration.zero;
 
   @override
-  Future<void> play(Uri uri, {Uri? audio, String? title, Map<String, String>? headers}) async {
+  Future<void> play(Uri uri, {Uri? audio, String? title, Map<String, String>? headers, DidlMeta? meta}) async {
     if (_starting) return;
     _starting = true;
     try {
@@ -77,10 +78,17 @@ final class DlnaCast implements DlnaOutput, NvaPlayer {
       if (p == null) throw StateError('播放器不可用');
       _player = p;
       _uri = uri;
-      _title = title;
+      _title = title ?? meta?.title;
       _volume = 100;
       _muted = false;
-      now.value = DlnaCastInfo(uri: uri, title: title);
+      now.value = DlnaCastInfo(
+        uri: uri,
+        title: title ?? meta?.title,
+        artist: meta?.artist,
+        album: meta?.album,
+        duration: meta?.duration,
+        isAudio: meta?.isAudio == true || isAudioUri(uri),
+      );
       onLog('[cast] 起播 $uri${audio == null ? '' : '（+ 独立音轨）'}${headers == null ? '' : '（带请求头）'}');
       // B站的 DASH 音视频是两条流：`audio` 走 mpv 的 audio-file，否则有画面没声音。
       final ok = await p.open(TrailerStream(uri, audio: audio, headers: headers), muted: false);
@@ -195,10 +203,27 @@ final class DlnaCast implements DlnaOutput, NvaPlayer {
 
 /// 界面上「正在投屏」要显示的内容。
 final class DlnaCastInfo {
-  const DlnaCastInfo({required this.uri, this.title, this.source});
+  const DlnaCastInfo({
+    required this.uri,
+    this.title,
+    this.artist,
+    this.album,
+    this.duration,
+    this.isAudio = false,
+    this.source,
+  });
 
   final Uri uri;
   final String? title;
+
+  /// 控制点 DIDL 元数据里带的歌手 / 专辑 / 时长（没有就 null）。
+  final String? artist;
+  final String? album;
+  final Duration? duration;
+
+  /// 音频投屏（DIDL 声明 audioItem / audio/*，或地址是音频扩展名）。
+  /// 只有音频投屏才去匹配歌词。
+  final bool isAudio;
 
   /// 推流过来的控制点名字（DIDL 里带的、或者发请求的 UA），没有就空着。
   final String? source;

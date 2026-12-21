@@ -18,9 +18,13 @@ import 'package:canvas_danmaku/canvas_danmaku.dart';
 
 import '../../l10n/l10n.dart';
 import '../../services/bili/bili_api.dart';
+import '../../services/dlna/didl.dart';
+import '../../services/fnmusic/fn_music_api.dart';
 import '../../ui/core/tv_scale.dart';
 import '../../ui/theme/tokens.dart';
 import '../trailer/trailer_player.dart';
+import 'cast_lyrics.dart';
+import 'cast_lyrics_view.dart';
 import 'cast_player.dart';
 
 class DlnaCastPage extends StatefulWidget {
@@ -29,11 +33,15 @@ class DlnaCastPage extends StatefulWidget {
     required this.cast,
     required this.sourceName,
     required this.onExit,
+    this.music,
     this.danmaku,
     this.danmakuOn,
   });
 
   final DlnaCast cast;
+
+  /// 飞牛音乐接口：投屏音频时按 DIDL 元数据搜歌取歌词；没配置/没登录为 null。
+  final FnMusicApi? music;
 
   /// B站投屏时这条稿件（cid）的全量弹幕；普通 DLNA 投屏没有。
   final ValueListenable<List<BiliDanmaku>>? danmaku;
@@ -63,6 +71,12 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
   bool _chrome = true;
   Timer? _hideTimer;
 
+  /// 按投屏元数据匹配到的飞牛歌词（没有就是 null）。
+  CastLyrics? _lyrics;
+
+  /// 每发起一次匹配 +1：换片/停止后旧请求回来直接丢掉。
+  int _lyricGen = 0;
+
   @override
   void initState() {
     super.initState();
@@ -70,8 +84,10 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
     _state?.addListener(_onTick);
     widget.danmaku?.addListener(_onDanmaku);
     widget.danmakuOn?.addListener(_onDanmakuOn);
+    widget.cast.now.addListener(_onCastNow);
     _onDanmakuOn();
     _onDanmaku();
+    _resolveLyrics();
     WidgetsBinding.instance.addPostFrameCallback((_) => _onTick());
   }
 
@@ -81,6 +97,7 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
     _state?.removeListener(_onTick);
     widget.danmaku?.removeListener(_onDanmaku);
     widget.danmakuOn?.removeListener(_onDanmakuOn);
+    widget.cast.now.removeListener(_onCastNow);
     super.dispose();
   }
 
@@ -97,6 +114,39 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
       bySecond.putIfAbsent(d.at.inSeconds, () => <BiliDanmaku>[]).add(d);
     }
     if (mounted) setState(() => _dmBySecond = bySecond);
+  }
+
+  void _onCastNow() {
+    if (!mounted) return;
+    setState(() {});
+    _resolveLyrics();
+  }
+
+  /// 方案 2：DLNA 元数据 → 飞牛曲库搜索匹配 → 现有歌词接口取 LRC。
+  ///
+  /// 只对带标题、且是音频或带歌手的投屏去搜（视频投屏元数据里通常没有歌手，
+  /// 不瞎配）。匹配失败/接口不可用就安静地没有歌词，不影响投屏本身。
+  void _resolveLyrics() {
+    final gen = ++_lyricGen;
+    final info = widget.cast.now.value;
+    final api = widget.music;
+    final title = info?.title?.trim() ?? '';
+    final artist = info?.artist?.trim() ?? '';
+    final want = api != null && title.isNotEmpty && ((info?.isAudio ?? false) || artist.isNotEmpty);
+    if (_lyrics != null && mounted) setState(() => _lyrics = null);
+    if (!want) return;
+    final meta = DidlMeta(
+      title: info!.title,
+      artist: info.artist,
+      album: info.album,
+      duration: info.duration,
+      isAudio: info.isAudio,
+    );
+    unawaited(CastLyricResolver(api).resolve(meta).then((r) {
+      if (!mounted || gen != _lyricGen) return;
+      if (r == null || r.isEmpty) return;
+      setState(() => _lyrics = r);
+    }, onError: (Object _) {}));
   }
 
   void _onTick() {
@@ -122,7 +172,10 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
   /// 暂停之后屏幕上什么都没有，看不出停在哪。
   void _syncChrome(TrailerState? s) {
     final playing = s != null && s.textureId != null && !s.paused;
-    if (!playing) {
+    // 纯音频投屏 / 有歌词时没有画面可看，卡片和进度条一直留着（屏幕上不是
+    // 只剩黑底），不按视频那套三秒淡出。
+    final keepChrome = widget.cast.now.value?.isAudio == true || _lyrics != null;
+    if (!playing || keepChrome) {
       _hideTimer?.cancel();
       _hideTimer = null;
       _chrome = true; // 外层 setState 会把它画回来
@@ -213,7 +266,12 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final s = _state?.value ?? const TrailerState();
-    final title = widget.cast.now.value?.title ?? widget.cast.uri?.pathSegments.last ?? '';
+    final info = widget.cast.now.value;
+    final title = info?.title ?? widget.cast.uri?.pathSegments.last ?? '';
+    final subtitle = [
+      info?.artist?.trim() ?? '',
+      info?.album?.trim() ?? '',
+    ].where((e) => e.isNotEmpty).join(' · ');
     // 最外层必须是 Material：这个页面是直接 push 到 Navigator 上的，没有
     // Scaffold 那一层，Text 会继承 MaterialApp 的「报错样式」——等宽字体加
     // 两条黄色下划线。投屏标题上那两道黄线就是它。
@@ -256,11 +314,17 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
                           ),
                         ),
                       ),
-                    if (s.textureId == null)
+                    if (s.textureId == null && (s.failed || _lyrics == null))
                       Center(
                         child: Text(
                           s.failed ? l10n.dlnaCastFailed : l10n.dlnaCastLoading,
                           style: Zt.body,
+                        ),
+                      ),
+                    if (_lyrics != null && !s.failed)
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: CastLyricsView(lyrics: _lyrics!, position: s.position),
                         ),
                       ),
                     // 界面元素整块淡出，不逐个动：一起消失才像「只剩画面」。
@@ -277,7 +341,7 @@ class _DlnaCastPageState extends State<DlnaCastPage> {
                             Positioned(
                               left: 40,
                               top: 40,
-                              child: _Card(title: title, source: widget.sourceName, state: s),
+                              child: _Card(title: title, subtitle: subtitle, source: widget.sourceName, state: s),
                             ),
                             Positioned(
                               left: 40,
@@ -339,9 +403,10 @@ CastKeyAction? castKeyAction(LogicalKeyboardKey key) {
 }
 
 class _Card extends StatelessWidget {
-  const _Card({required this.title, required this.source, required this.state});
+  const _Card({required this.title, required this.subtitle, required this.source, required this.state});
 
   final String title;
+  final String subtitle;
   final String source;
   final TrailerState state;
 
@@ -370,6 +435,15 @@ class _Card extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           Text(title.isEmpty ? l10n.dlnaCastUntitled : title, maxLines: 2, overflow: TextOverflow.ellipsis, style: Zt.title),
+          if (subtitle.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Zt.body.copyWith(color: Colors.white.withValues(alpha: 0.8)),
+            ),
+          ],
           const SizedBox(height: 6),
           Text(
             source.isEmpty ? l10n.dlnaCastSourceUnknown : l10n.dlnaCastFrom(source),
