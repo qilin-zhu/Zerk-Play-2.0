@@ -63,6 +63,13 @@ else()
   message(WARNING "windows/libs/libmpv-2.dll is missing: video playback will not work.")
 endif()
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libs/zerk_miplay.dll")
+  install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/libs/zerk_miplay.dll"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+else()
+  message(WARNING "windows/libs/zerk_miplay.dll is missing: Xiaomi MiPlay casting will be unavailable.")
+endif()
+
 install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 

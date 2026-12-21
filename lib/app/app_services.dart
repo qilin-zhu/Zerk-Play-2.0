@@ -28,6 +28,7 @@ import '../services/janus/janus_service.dart';
 import '../ui/core/ui_sounds.dart';
 import 'app_settings.dart';
 import '../services/dlna/dlna_service.dart';
+import '../services/miplay/miplay_service.dart';
 import '../services/fnmusic/fn_music_api.dart';
 import 'hub_link.dart';
 import 'saved_servers.dart';
@@ -56,6 +57,7 @@ final class AppServices extends ChangeNotifier {
     });
     HubLink.changed.addListener(_detectHub);
     unawaited(dlna.apply(_settings));
+    unawaited(miplay.apply(_settings));
     _rebuildSeerr();
     _rebuildMetadata();
     _warmLiveTv();
@@ -76,6 +78,9 @@ final class AppServices extends ChangeNotifier {
   /// DLNA 接收端。开启投屏后它在局域网里广播自己，控制点投过来的 URL
   /// 交给它自己的播放器，和 Emby 播放会话无关。
   late final DlnaService dlna = DlnaService(music: () => music);
+
+  /// 小米妙播接收端：手机控制中心投音频到本机，页面上显示封面与同步歌词。
+  late final MiplayService miplay = MiplayService(music: () => music);
 
   AppSettings _settings;
   AppSettings get settings => _settings;
@@ -210,6 +215,7 @@ final class AppServices extends ChangeNotifier {
   void dispose() {
     _hubTimer?.cancel();
     unawaited(dlna.dispose());
+    unawaited(miplay.dispose());
     servers.dispose();
     super.dispose();
   }
@@ -351,6 +357,7 @@ final class AppServices extends ChangeNotifier {
         next.xtreamAccounts.indexed.any((e) => e.$2 != _settings.xtreamAccounts[e.$1]) ||
         next.playlistUrl != _settings.playlistUrl || next.playlistGuideUrl != _settings.playlistGuideUrl;
     final dlnaChanged = next.dlnaEnabled != _settings.dlnaEnabled || next.dlnaDeviceName != _settings.dlnaDeviceName;
+    final miplayChanged = next.miplayEnabled != _settings.miplayEnabled || next.dlnaDeviceName != _settings.dlnaDeviceName;
     _settings = next;
     UiSounds.enabled = next.sounds;
     RecommendationFilter.hideAnimation = next.hideAnimation;
@@ -362,6 +369,7 @@ final class AppServices extends ChangeNotifier {
     if (xtreamChanged) unawaited(_detectEmbyTv());
     if (metadataChanged || recommendationsChanged) markLibraryChanged();
     if (dlnaChanged) unawaited(dlna.apply(next));
+    if (miplayChanged) unawaited(miplay.apply(next));
   }
 
   Future<void> signIn(

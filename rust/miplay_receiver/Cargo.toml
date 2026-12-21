@@ -1,0 +1,23 @@
+[package]
+name = "zerk_miplay_receiver"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "FFI wrapper around the Xiaomi MiPlay receiver SDK for Zerk Play"
+license = "AGPL-3.0-only"
+
+[lib]
+name = "zerk_miplay"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+fusionplay-miplay-sdk = { path = "../../third_party/miplay_sdk" }
+if-addrs = { path = "../../third_party/if_addrs" }
+serde_json = "1"
+sha2 = "0.10"
+
+[profile.release]
+opt-level = "s"
+lto = false
+strip = "symbols"

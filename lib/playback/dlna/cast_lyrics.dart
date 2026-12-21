@@ -30,6 +30,19 @@ final class CastLyrics {
   bool get isEmpty => lines.isEmpty && plain.trim().isEmpty;
 }
 
+/// 把手机内嵌的歌词原文（妙播 `mLrc`）转成投屏页用的歌词：带时间轴就按行
+/// 同步，纯文本就整段显示；空字符串返回 null。
+CastLyrics? castLyricsFromInline(String raw) {
+  final text = raw.trim();
+  if (text.isEmpty) return null;
+  final lines = [
+    for (final l in parseLrc(text))
+      if (l.text.trim().isNotEmpty) l,
+  ];
+  if (lines.isEmpty) return CastLyrics(plain: text);
+  return CastLyrics(lines: lines);
+}
+
 final class CastLyricResolver {
   const CastLyricResolver(this.api);
 

@@ -89,6 +89,7 @@ final class AppSettings {
     this.episodesDescending = false,
     this.homeRecommendationTheme = false,
     this.dlnaEnabled = false,
+    this.miplayEnabled = false,
     this.dlnaDeviceName = '',
     this.musicUrl = '',
     this.musicUser = '',
@@ -160,6 +161,9 @@ final class AppSettings {
   /// DLNA 接收端：打开后手机/电视的投屏列表里能看到这台设备。
   final bool dlnaEnabled;
 
+  /// 小米妙播接收端：打开后手机「小米妙播」设备列表里能看到这台设备。
+  final bool miplayEnabled;
+
   /// 投屏列表里显示的名字，空字符串表示用「主机名 · Zerk Play」。
   final String dlnaDeviceName;
 
@@ -230,6 +234,7 @@ final class AppSettings {
     bool? episodesDescending,
     bool? homeRecommendationTheme,
     bool? dlnaEnabled,
+    bool? miplayEnabled,
     String? dlnaDeviceName,
     String? musicUrl,
     String? musicUser,
@@ -269,6 +274,7 @@ final class AppSettings {
         episodesDescending: episodesDescending ?? this.episodesDescending,
         homeRecommendationTheme: homeRecommendationTheme ?? this.homeRecommendationTheme,
         dlnaEnabled: dlnaEnabled ?? this.dlnaEnabled,
+        miplayEnabled: miplayEnabled ?? this.miplayEnabled,
         dlnaDeviceName: dlnaDeviceName ?? this.dlnaDeviceName,
         musicUrl: musicUrl ?? this.musicUrl,
         musicUser: musicUser ?? this.musicUser,
@@ -330,6 +336,7 @@ final class AppSettings {
         episodesDescending: j['episodesDescending'] as bool? ?? false,
         homeRecommendationTheme: j['homeRecommendTheme'] as bool? ?? false,
         dlnaEnabled: j['dlnaEnabled'] as bool? ?? false,
+        miplayEnabled: j['miplayEnabled'] as bool? ?? false,
         dlnaDeviceName: j['dlnaName'] as String? ?? '',
         musicUrl: j['musicUrl'] as String? ?? '',
         musicUser: j['musicUser'] as String? ?? '',
@@ -381,6 +388,7 @@ final class AppSettings {
         'episodesDescending': episodesDescending,
         'homeRecommendTheme': homeRecommendationTheme,
         'dlnaEnabled': dlnaEnabled,
+        'miplayEnabled': miplayEnabled,
         'dlnaName': dlnaDeviceName,
         'musicUrl': musicUrl,
         'musicUser': musicUser,

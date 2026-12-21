@@ -23,6 +23,7 @@ import '../../playback/subtitle_style.dart';
 import '../../playback/trailer/trailer_player.dart';
 import '../../playback/transcode_quality.dart';
 import '../../services/dlna/renderer.dart';
+import '../../services/miplay/miplay_session.dart';
 import '../../services/updater/updater.dart';
 import '../core/navigation.dart';
 import '../core/ui_sounds.dart';
@@ -204,6 +205,16 @@ class _SettingsPageState extends State<SettingsPage> {
     return '${l10n.dlnaRunning} · ${l10n.dlnaAddress} ${s.address ?? ''}';
   }
 
+  String _miplayStatus(MiplayStatus s, L10n l10n) {
+    if (!s.running) {
+      if (s.error == 'missing native') return l10n.miplayUnavailable;
+      final why = s.error;
+      return why == null || why.isEmpty ? l10n.dlnaStopped : '${l10n.dlnaStopped} · $why';
+    }
+    final port = s.port > 0 ? ':${s.port}' : '';
+    return '${l10n.dlnaRunning} · ${l10n.dlnaAddress} ${s.address}$port';
+  }
+
   Widget _intro(String text) => Padding(padding: const EdgeInsets.only(bottom: 20), child: Text(text, style: Zt.body));
 
   List<Widget> _items(_Section section, PlayerSettings p) {
@@ -256,20 +267,31 @@ class _SettingsPageState extends State<SettingsPage> {
             value: app.dlnaEnabled,
             onChanged: (v) => services.updateSettings(app.copyWith(dlnaEnabled: v)),
           ),
-          if (app.dlnaEnabled) ...[
+          _intro(l10n.miplayIntro),
+          SettingToggleRow(
+            title: l10n.miplayEnabled,
+            value: app.miplayEnabled,
+            onChanged: (v) => services.updateSettings(app.copyWith(miplayEnabled: v)),
+          ),
+          if (app.dlnaEnabled || app.miplayEnabled)
             SettingTextRow(
               title: l10n.dlnaDeviceName,
               value: app.dlnaDeviceName,
               hint: l10n.dlnaDeviceNameHint,
               onChanged: (v) => services.updateSettings(app.copyWith(dlnaDeviceName: v)),
             ),
+          if (app.dlnaEnabled)
             // 投屏状态：地址 + 有没有起来。B站 1080P 那条路（NVA）与 DLNA 一起，
             // 不需要在这里登录账号——登录态是手机投屏时自己带过来的。
             ValueListenableBuilder<DlnaStatus>(
               valueListenable: services.dlna.status,
               builder: (context, status, _) => _intro(_dlnaStatus(status, l10n)),
             ),
-          ],
+          if (app.miplayEnabled)
+            ValueListenableBuilder<MiplayStatus>(
+              valueListenable: services.miplay.status,
+              builder: (context, status, _) => _intro(_miplayStatus(status, l10n)),
+            ),
         ];
       case _Section.picture:
         return [

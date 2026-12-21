@@ -36,6 +36,9 @@ app.*.map.json
 .widget_preview/
 
 /windows/libs/*.dll
+/rust/*/target/
+/third_party/*/target/
+/android/app/src/main/jniLibs/
 
 /lib/l10n/app_localizations*.dart
 
