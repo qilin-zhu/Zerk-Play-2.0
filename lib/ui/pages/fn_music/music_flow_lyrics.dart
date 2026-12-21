@@ -138,14 +138,18 @@ class _FlowLyricPainter extends CustomPainter {
   int _cacheIndex = -1;
   double _cacheFont = -1;
   double _cacheMaxW = -1;
+  String _cacheText = '';
   TextPainter? _plain;
   List<int> _unitStarts = const [];
 
   void _ensureLayout(int index, String text, double fontSize, double maxW) {
-    if (_cacheIndex == index && _cacheFont == fontSize && _cacheMaxW == maxW && _plain != null) return;
+    if (_cacheIndex == index && _cacheFont == fontSize && _cacheMaxW == maxW && _cacheText == text && _plain != null) {
+      return;
+    }
     _cacheIndex = index;
     _cacheFont = fontSize;
     _cacheMaxW = maxW;
+    _cacheText = text;
     final tp = TextPainter(
       text: TextSpan(text: text, style: TextStyle(fontSize: fontSize, fontWeight: FontWeight.w700, height: 1.16, letterSpacing: 1.2)),
       textDirection: TextDirection.ltr,
