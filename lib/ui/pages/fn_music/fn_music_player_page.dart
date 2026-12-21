@@ -20,6 +20,8 @@ import '../../widgets/volume_control.dart';
 import 'lrc.dart';
 import 'music_effect_stage.dart';
 import 'music_effect_switcher.dart';
+import 'music_flow_lyrics.dart';
+import 'music_now_playing_bar.dart';
 
 /// 音乐播放页。推到 rootNavigator 上，Back 退出后音乐继续在页面栈下面放；
 /// 音乐首页/详情页的「正在播放」入口随时回到这里。
@@ -31,9 +33,11 @@ import 'music_effect_switcher.dart';
 class FnMusicPlayerPage extends StatefulWidget {
   const FnMusicPlayerPage({super.key, this.effects = false});
 
-  /// 探索版播放页：全屏动效舞台（粒子专辑/流彩极光/音域回响）+ 左侧效果列表。
-  /// 默认 false = 经典版原来的播放页（封面模糊背景、无效果列表、原始居中版式），
-  /// 由音乐首页「探索」页签进来时传 true。
+  /// 探索版播放页：左侧多出效果列表（经典 / 专辑封面 / 星河 / 滚筒 / 星球 /
+  /// 唱片）。选「经典」时就是原来的两列播放页（封面列 + 歌词 + 进度控制）；
+  /// 选其余动态背景效果时不显示经典播放页，只留流光歌词（[MusicFlowLyrics]）
+  /// 和经典首页同款悬浮控制条（[MusicNowPlayingBar]）。
+  /// 默认 false = 经典版原来的播放页（音乐首页「探索」页签进来时传 true）。
   final bool effects;
 
   @override
@@ -54,8 +58,11 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
   /// 进度条手动 seek 时暂停跟随真实 position，避免拖动中被 position 回写抖回去。
   Duration? _scrubbing;
 
-  /// 背景动效（左侧效果列表当前选中项）。默认粒子专辑。
-  MusicStageEffect _effect = MusicStageEffect.particleAlbum;
+  /// 左侧效果列表当前选中项。默认经典播放页。
+  MusicStageEffect _effect = MusicStageEffect.classic;
+
+  /// 动态效果模式下底部悬浮条的播放/暂停钮焦点节点。
+  final _barPlayNode = FocusNode(debugLabel: 'fnmusic-bar-play');
 
   /// 播放/暂停主按钮与进度条的焦点节点。页面经 rootNavigator 推上来时路由的
   /// FocusScope 默认没有聚焦子节点，焦点会落在外层；所以进页面后主动把焦点
@@ -76,7 +83,7 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
     MusicPlayer.instance.addListener(_onPlayer);
     _loadLrc();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && MusicPlayer.instance.current != null) _seekNode.requestFocus();
+      if (mounted && MusicPlayer.instance.current != null) _focusMain();
     });
     InputMode.pointerTick.addListener(_onMouseMove);
     InputMode.dpadTick.addListener(_onKeyActivity);
@@ -90,8 +97,19 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
     _backHideTimer?.cancel();
     _playNode.dispose();
     _seekNode.dispose();
+    _barPlayNode.dispose();
     _backNode.dispose();
     super.dispose();
+  }
+
+  /// 焦点交给页面主控件：经典版是进度条，动态效果版是底部悬浮条的播放钮。
+  void _focusMain() {
+    if (!mounted) return;
+    if (widget.effects && isDynamicStageEffect(_effect)) {
+      if (_barPlayNode.canRequestFocus) _barPlayNode.requestFocus();
+    } else {
+      _seekNode.requestFocus();
+    }
   }
 
   // ---- 左上角返回键 ----
@@ -149,14 +167,14 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
 
   void _leaveBack() {
     _unforceBack();
-    if (MusicPlayer.instance.current != null) _seekNode.requestFocus();
+    if (MusicPlayer.instance.current != null) _focusMain();
   }
 
   void _back() {
     if (_backNode.hasFocus || _backForced) {
       _unforceBack();
-      // 焦点交还页面（进度条）而不是停在返回键上——返回键马上就要随页面退场。
-      if (MusicPlayer.instance.current != null) _seekNode.requestFocus();
+      // 焦点交还页面（进度条/悬浮条）而不是停在返回键上——返回键马上就要随页面退场。
+      if (MusicPlayer.instance.current != null) _focusMain();
     }
     UiSounds.play(UiSound.back);
     final focus = FocusManager.instance.primaryFocus?.context;
@@ -336,24 +354,38 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
     }
     final api = _api ?? AppServicesScope.read(context).music;
     final cover = api?.coverUrl(song.coverId, size: 1600) ?? '';
+    final effects = widget.effects;
+    final dynamic = effects && isDynamicStageEffect(_effect);
 
-    // 参考版式：左列方封面 + 曲名/歌手 + 进度(FLAC 徽章) + 控制行；右列歌词；
-    // 经典版背景是封面模糊延伸 + 深色 scrim（HeroAmbience）；探索版换成全屏
-    // 动态效果（粒子专辑等，左侧效果列表切换；着色器就绪前回退成 HeroAmbience），
-    // 上面再压一层可读性暗角。
+    // 参考版式（经典）：左列方封面 + 曲名/歌手 + 进度(FLAC 徽章) + 控制行；右列
+    // 歌词；背景是封面模糊延伸 + 深色 scrim（HeroAmbience）。探索版选中「经典」
+    // 时也是这套，只是左侧让出效果列表的位置。
+    // 动态背景效果：不显示经典版式，改为全屏粒子舞台（MusicEffectStage，移植
+    // Mineradio 的专辑封面/星河/滚筒/星球/唱片预设）+ 独立的流光歌词
+    // （MusicFlowLyrics）+ 底部与经典首页同款的悬浮控制条（MusicNowPlayingBar）。
     //
     // 两列整体水平居中（`Center` + `IntrinsicWidth` 包住固定宽度的左列和
     // 定宽歌词列），歌词文字内部仍左对齐——一味居中会让长句两端参差。
     // 探索版左侧留出效果列表的位置（越过 190 宽的切换器，不与其重叠）。
-    final effects = widget.effects;
     return Scaffold(
       backgroundColor: Zc.background,
       body: Stack(fit: StackFit.expand, children: [
-        if (effects)
+        if (dynamic)
           MusicEffectStage(coverUrl: cover, headers: api?.coverHeaders(), effect: _effect)
         else if (cover.isNotEmpty)
           HeroAmbience(url: Uri.parse(cover), headers: api?.coverHeaders()),
-        LayoutBuilder(builder: (context, box) {
+        if (dynamic)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: MusicFlowLyrics(
+                lines: _lrc,
+                player: player,
+                placeholder: _lrcBusy ? '' : (_lrcError ?? l10n.lyricsMissing),
+              ),
+            ),
+          )
+        else
+          LayoutBuilder(builder: (context, box) {
           final leftInset = effects ? 196.0 : 72.0;
           const rightInset = 72.0;
           final innerW = math.max(0.0, box.maxWidth - leftInset - rightInset);
@@ -444,7 +476,43 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
             ),
           );
         }),
-        // 左侧动效切换列表（仅探索版；贴左缘、垂直居中），内容区左侧已让出位置。
+        // 动态效果模式：底部悬浮控制条（与经典首页同一个 MusicNowPlayingBar）。
+        if (dynamic)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 18,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: _barMaxW),
+                child: ValueListenableBuilder<Duration>(
+                  valueListenable: player.progressListenable,
+                  builder: (context, _, _) {
+                    final cur = MusicPlayer.instance;
+                    final s = cur.current;
+                    return MusicNowPlayingBar(
+                      song: s,
+                      api: api,
+                      player: cur,
+                      lrcLines: _lrc,
+                      lrcFor: _lrcFor,
+                      requestLrc: _loadLrc,
+                      onToggle: s == null ? null : _toggle,
+                      onPrev: s != null && cur.hasPrev ? () => unawaited(cur.previous()) : null,
+                      onNext: s != null && cur.hasNext ? () => unawaited(cur.next()) : null,
+                      onSeekEnd: (d) => cur.seekTo(d),
+                      onFavorite: s == null ? null : () => unawaited(_toggleFav()),
+                      onCycleRepeat: () => cur.cycleRepeat(),
+                      onQueue: () => showMusicQueueSheet(context, cur),
+                      onSelect: s == null ? null : () => _selectEffect(MusicStageEffect.classic),
+                      playFocusNode: _barPlayNode,
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        // 左侧动效切换列表（仅探索版；贴左缘、垂直居中）。
         if (effects)
           Positioned(
             left: 0,
@@ -463,9 +531,23 @@ class _FnMusicPlayerPageState extends State<FnMusicPlayerPage> {
     );
   }
 
+  static const _barMaxW = 1180.0;
+
   void _selectEffect(MusicStageEffect effect) {
     if (effect == _effect || !mounted) return;
+    final wasDynamic = widget.effects && isDynamicStageEffect(_effect);
     setState(() => _effect = effect);
+    final nowDynamic = widget.effects && isDynamicStageEffect(effect);
+    if (wasDynamic == nowDynamic) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || MusicPlayer.instance.current == null) return;
+      // 视图切换卸载了原来聚焦的控件（进度条 / 悬浮条）时，焦点会掉回路由
+      // FocusScope，遥控器确认键就落空了：这时收回给新视图的主控件。
+      // 焦点还在左侧效果列表上时不抢——点完/按完 ↑↓ 要能接着切换。
+      final focus = FocusManager.instance.primaryFocus;
+      final lost = focus == null || focus is FocusScopeNode || focus.context == null || !focus.context!.mounted;
+      if (lost) _focusMain();
+    });
   }
 
   // ---- 歌词 ---------------------------------------------------------------

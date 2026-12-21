@@ -9,9 +9,12 @@ import 'music_effect_stage.dart';
 /// 效果名（7 种语言同步，见 `lib/l10n/app_*.arb`）。
 extension MusicStageEffectLabel on MusicStageEffect {
   String label(L10n l10n) => switch (this) {
-        MusicStageEffect.particleAlbum => l10n.musicEffectParticleAlbum,
-        MusicStageEffect.aurora => l10n.musicEffectAurora,
-        MusicStageEffect.echo => l10n.musicEffectEcho,
+        MusicStageEffect.classic => l10n.musicEffectClassic,
+        MusicStageEffect.cover => l10n.musicEffectCover,
+        MusicStageEffect.starRiver => l10n.musicEffectStarRiver,
+        MusicStageEffect.tunnel => l10n.musicEffectTunnel,
+        MusicStageEffect.planet => l10n.musicEffectPlanet,
+        MusicStageEffect.vinyl => l10n.musicEffectVinyl,
       };
 }
 

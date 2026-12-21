@@ -1,9 +1,12 @@
-/// 飞牛音乐播放页「动效舞台 + 左侧效果切换」的回归测试：
-/// - 左侧效果列表：三项效果文案都在、默认选中「粒子专辑」，点击/↑↓ 能切换；
+/// 飞牛音乐播放页「探索版：经典舞台 + 动效切换」的回归测试：
+/// - 左侧效果列表：六项效果（经典 / 专辑封面 / 星河 / 滚筒 / 星球 / 唱片），
+///   默认选中「经典」——就是原来的两列播放页（封面列 + 歌词 + 进度控制）；
+/// - 选中动态背景效果后不再显示经典播放页：换成粒子舞台（MusicEffectStage）+
+///   独立流光歌词（MusicFlowLyrics）+ 经典首页同款悬浮控制条
+///   （MusicNowPlayingBar），切回「经典」恢复原版式；
 /// - 选中态样式：选中项白字放大（21）、未选中项缩小且半透明（16）；
-/// - 舞台跟着选中项走：流彩极光用流动色团（MusicPaperBackground），粒子专辑/
-///   音域回响在封面还没就绪时回退 HeroAmbience（不闪黑）；
-/// - 切歌换封面：舞台的 coverUrl 跟着当前歌曲变。
+/// - 点击/↑↓ 能在六项之间循环切换；切歌时舞台封面跟着当前歌曲走；
+/// - 经典版播放页（effects=false）与首页页签分流不受影响。
 library;
 
 import 'dart:convert';
@@ -18,11 +21,12 @@ import 'package:zerk_play/app/app_services.dart';
 import 'package:zerk_play/l10n/l10n.dart';
 import 'package:zerk_play/playback/music/music_player.dart';
 import 'package:zerk_play/services/fnmusic/fn_music_api.dart';
-import 'package:zerk_play/ui/pages/fn_music/fn_music_player_page.dart';
 import 'package:zerk_play/ui/pages/fn_music/fn_music_home_page.dart';
+import 'package:zerk_play/ui/pages/fn_music/fn_music_player_page.dart';
 import 'package:zerk_play/ui/pages/fn_music/music_effect_stage.dart';
 import 'package:zerk_play/ui/pages/fn_music/music_effect_switcher.dart';
-import 'package:zerk_play/ui/pages/fn_music/music_paper_background.dart';
+import 'package:zerk_play/ui/pages/fn_music/music_flow_lyrics.dart';
+import 'package:zerk_play/ui/pages/fn_music/music_now_playing_bar.dart';
 import 'package:zerk_play/ui/widgets/hero_ambience.dart';
 
 const _lrc = '[00:00.00]第一句歌词\n[00:05.00]正在唱的这句\n[00:10.00]下一句';
@@ -118,6 +122,9 @@ TextStyle _effectStyle(WidgetTester tester, String label) {
   return rich.style;
 }
 
+/// 经典播放页的封面列（正方形封面）；动态效果模式下整列不渲染。
+Finder get _classicCover => find.byType(AspectRatio);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   SharedPreferences.setMockInitialValues(<String, Object>{});
@@ -127,63 +134,127 @@ void main() {
     MusicPlayer.instance.debugPinPosition(Duration.zero);
   });
 
-  testWidgets('播放页左侧效果列表：三项效果、默认粒子专辑、点击与 ↑↓ 切换', (tester) async {
+  testWidgets('探索版左侧效果列表：六项效果、默认经典=原两列播放页，左距让出列表', (tester) async {
     final backend = _Backend(_lrc);
     final services = await _services(backend);
     MusicPlayer.instance.debugSeedQueue([_songOf(1)], api: services.music);
     await _pumpApp(tester, services, const FnMusicPlayerPage(effects: true));
     await tester.pumpAndSettle();
 
-    // 三项效果名都在左侧列表里，各出现一次。
+    // 六项效果名都在左侧列表里，各出现一次。
     expect(find.byType(MusicEffectSwitcher), findsOneWidget);
-    expect(find.text('粒子专辑'), findsOneWidget);
-    expect(find.text('流彩极光'), findsOneWidget);
-    expect(find.text('音域回响'), findsOneWidget);
+    for (final label in ['经典', '专辑封面', '星河', '滚筒', '星球', '唱片']) {
+      expect(find.text(label), findsOneWidget, reason: '效果列表缺少「$label」');
+    }
 
-    // 默认选中粒子专辑：白字放大 21；未选中 16 且半透明。
-    expect(_stageEffect(tester), MusicStageEffect.particleAlbum);
-    expect(_effectStyle(tester, '粒子专辑').fontSize, 21);
-    expect(_effectStyle(tester, '粒子专辑').color, Colors.white);
-    expect(_effectStyle(tester, '流彩极光').fontSize, 16);
-    expect(_effectStyle(tester, '流彩极光').color!.a, lessThan(0.6));
+    // 默认选中「经典」：白字放大 21；未选中 16 且半透明。
+    expect(_effectStyle(tester, '经典').fontSize, 21);
+    expect(_effectStyle(tester, '经典').color, Colors.white);
+    expect(_effectStyle(tester, '专辑封面').fontSize, 16);
+    expect(_effectStyle(tester, '专辑封面').color!.a, lessThan(0.6));
 
-    // 列表在窗口左侧、内容区（封面）左边不让它压住：切换器右缘 ≤ 封面左缘。
+    // 经典模式仍是原来的两列播放页：封面模糊背景 + 封面列 + 滚动歌词。
+    expect(find.byType(MusicEffectStage), findsNothing);
+    expect(find.byType(MusicFlowLyrics), findsNothing);
+    expect(find.byType(MusicNowPlayingBar), findsNothing);
+    expect(find.byType(HeroAmbience), findsOneWidget);
+    expect(_classicCover, findsOneWidget);
+    expect(find.text('正在唱的这句'), findsOneWidget);
+
+    // 左侧列表不压住封面列；封面列相对无列表时（72）右移让出列表宽度。
     final switcherRect = tester.getRect(find.byType(MusicEffectSwitcher));
-    final coverRect = tester.getRect(find.byType(AspectRatio).first);
+    final coverRect = tester.getRect(_classicCover.first);
     expect(switcherRect.right, lessThanOrEqualTo(coverRect.left), reason: '左侧效果列表不能压住封面列');
-
-    // 点「流彩极光」：舞台切到 aurora，用流动色团背景；选中样式跟着走。
-    await tester.tap(find.text('流彩极光'));
-    await tester.pumpAndSettle();
-    expect(_stageEffect(tester), MusicStageEffect.aurora);
-    expect(_effectStyle(tester, '流彩极光').fontSize, 21);
-    expect(_effectStyle(tester, '粒子专辑').fontSize, 16);
-    expect(
-      find.descendant(of: find.byType(MusicEffectStage), matching: find.byType(MusicPaperBackground)),
-      findsOneWidget,
-      reason: '流彩极光应渲染流动色团着色器背景',
-    );
-    // 点击后列表拿到焦点：↓ 切到下一项（音域回响），再 ↓ 回到粒子专辑，↑ 回到音域回响。
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-    await tester.pumpAndSettle();
-    expect(_stageEffect(tester), MusicStageEffect.echo);
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-    await tester.pumpAndSettle();
-    expect(_stageEffect(tester), MusicStageEffect.particleAlbum);
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
-    await tester.pumpAndSettle();
-    expect(_stageEffect(tester), MusicStageEffect.echo);
-
-    // 粒子/回响在测试环境里封面加载不到（无网）：回退到封面模糊背景，不闪黑屏。
-    expect(
-      find.descendant(of: find.byType(MusicEffectStage), matching: find.byType(HeroAmbience)),
-      findsOneWidget,
-      reason: '着色器/封面未就绪时舞台要回退 HeroAmbience',
-    );
+    expect(coverRect.left, greaterThanOrEqualTo(196), reason: '探索版经典页左侧要留出效果列表的位置');
     await _drain(tester);
   });
 
-  testWidgets('播放页动效舞台：切歌换封面时 coverUrl 跟着当前歌曲走', (tester) async {
+  testWidgets('选中动态效果：经典播放页消失，换成粒子舞台 + 流光歌词 + 首页悬浮条，可循环切换', (tester) async {
+    final backend = _Backend(_lrc);
+    final services = await _services(backend);
+    MusicPlayer.instance.debugSeedQueue([_songOf(1)], api: services.music);
+    await _pumpApp(tester, services, const FnMusicPlayerPage(effects: true));
+    await tester.pumpAndSettle();
+
+    // 点「专辑封面」：进入动态效果模式。
+    await tester.tap(find.text('专辑封面'));
+    await tester.pumpAndSettle();
+    expect(_stageEffect(tester), MusicStageEffect.cover);
+    expect(_effectStyle(tester, '专辑封面').fontSize, 21);
+    expect(_effectStyle(tester, '经典').fontSize, 16);
+    // 不再显示经典播放页：没有封面模糊背景、没有封面列/滚动歌词，改渲染舞台。
+    expect(find.byType(MusicEffectStage), findsOneWidget);
+    expect(find.byType(HeroAmbience), findsNothing);
+    expect(_classicCover, findsNothing, reason: '动态效果下不显示经典封面列');
+    expect(find.text('正在唱的这句'), findsNothing, reason: '动态效果下不显示经典的滚动歌词列表');
+    // 独立的流光歌词层：拿到当前曲的歌词。
+    final flow = tester.widget<MusicFlowLyrics>(find.byType(MusicFlowLyrics));
+    expect(flow.lines.map((l) => l.text).toList(), ['第一句歌词', '正在唱的这句', '下一句']);
+    // 经典首页同款悬浮控制条：贴底居中、宽度不超过 1180。
+    final barRect = tester.getRect(find.byType(MusicNowPlayingBar));
+    expect(barRect.bottom, lessThanOrEqualTo(960 - 18 + 0.5), reason: '悬浮条贴底 18 留边');
+    expect(barRect.width, lessThanOrEqualTo(1180.5));
+    expect(barRect.center.dx, moreOrLessEquals(640, epsilon: 1), reason: '悬浮条水平居中');
+    expect(find.byIcon(Icons.queue_music_rounded), findsOneWidget, reason: '悬浮条带队列按钮');
+
+    // 依次点其余动态预设。
+    for (final entry in {
+      '星河': MusicStageEffect.starRiver,
+      '滚筒': MusicStageEffect.tunnel,
+      '星球': MusicStageEffect.planet,
+      '唱片': MusicStageEffect.vinyl,
+    }.entries) {
+      await tester.tap(find.text(entry.key));
+      await tester.pumpAndSettle();
+      expect(_stageEffect(tester), entry.value, reason: '点「${entry.key}」应切到 ${entry.value.name}');
+      expect(find.byType(MusicFlowLyrics), findsOneWidget);
+      expect(find.byType(MusicNowPlayingBar), findsOneWidget);
+      expect(_classicCover, findsNothing);
+    }
+
+    // 点击后焦点留在左侧列表：↓ 从「唱片」绕回「经典」，恢复经典播放页。
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(_effectStyle(tester, '经典').fontSize, 21);
+    expect(find.byType(MusicEffectStage), findsNothing);
+    expect(find.byType(MusicFlowLyrics), findsNothing);
+    expect(find.byType(MusicNowPlayingBar), findsNothing);
+    expect(find.byType(HeroAmbience), findsOneWidget);
+    expect(_classicCover, findsOneWidget);
+    expect(find.text('正在唱的这句'), findsOneWidget);
+
+    // 焦点仍在列表：↑ 从「经典」绕回「唱片」（五项动态效果里的最后一项）。
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(_stageEffect(tester), MusicStageEffect.vinyl);
+    expect(find.byType(MusicFlowLyrics), findsOneWidget);
+    expect(_classicCover, findsNothing);
+    await _drain(tester);
+  });
+
+  testWidgets('动态效果下悬浮条可操作：点收藏同步到队列', (tester) async {
+    final backend = _Backend(_lrc);
+    final services = await _services(backend);
+    MusicPlayer.instance.debugSeedQueue([_songOf(1)], api: services.music);
+    await _pumpApp(tester, services, const FnMusicPlayerPage(effects: true));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('星河'));
+    await tester.pumpAndSettle();
+    expect(find.byType(MusicNowPlayingBar), findsOneWidget);
+
+    final fav = find.descendant(
+      of: find.byType(MusicNowPlayingBar),
+      matching: find.byIcon(Icons.favorite_border_rounded),
+    );
+    expect(fav, findsOneWidget);
+    await tester.tap(fav);
+    await tester.pumpAndSettle();
+    expect(MusicPlayer.instance.current?.favorite, isTrue, reason: '悬浮条收藏应同步到当前曲');
+    await _drain(tester);
+  });
+
+  testWidgets('动态效果舞台：切歌换封面时 coverUrl 跟着当前歌曲走', (tester) async {
     final backend = _Backend(_lrc);
     final services = await _services(backend);
     final api = services.music!;
@@ -191,6 +262,8 @@ void main() {
     await _pumpApp(tester, services, const FnMusicPlayerPage(effects: true));
     await tester.pumpAndSettle();
 
+    await tester.tap(find.text('专辑封面'));
+    await tester.pumpAndSettle();
     final first = tester.widget<MusicEffectStage>(find.byType(MusicEffectStage)).coverUrl;
     expect(first, contains('coverId=cv1'));
 
@@ -213,16 +286,19 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(tester.widget<FnMusicPlayerPage>(find.byType(FnMusicPlayerPage)).effects, isFalse);
-    expect(find.byType(MusicEffectStage), findsNothing, reason: '经典版不应渲染着色器动效舞台');
+    expect(find.byType(MusicEffectStage), findsNothing, reason: '经典版不应渲染动态舞台');
+    expect(find.byType(MusicFlowLyrics), findsNothing);
+    expect(find.byType(MusicNowPlayingBar), findsNothing);
     expect(find.byType(MusicEffectSwitcher), findsNothing, reason: '经典版没有左侧效果列表');
     expect(find.byType(HeroAmbience), findsOneWidget, reason: '经典版背景仍是封面模糊 HeroAmbience');
+    expect(_classicCover, findsOneWidget);
     // 逻辑窗口 1280×960：经典版左右各 72 的 padding，封面列贴 72 起。
-    expect(tester.getRect(find.byType(AspectRatio).first).left, moreOrLessEquals(72));
-    expect(find.text('粒子专辑'), findsNothing);
+    expect(tester.getRect(_classicCover.first).left, moreOrLessEquals(72));
+    expect(find.text('专辑封面'), findsNothing);
     await _drain(tester);
   });
 
-  testWidgets('首页按页签进不同播放页：探索页签→动效播放页，经典页签→原播放页', (tester) async {
+  testWidgets('首页按页签进不同播放页：探索页签→探索播放页（默认经典+效果列表），经典页签→原播放页', (tester) async {
     final backend = _Backend(_lrc);
     final services = await _services(backend);
     MusicPlayer.instance.debugSeedQueue([_songOf(1)], api: services.music);
@@ -239,11 +315,12 @@ void main() {
     expect(find.byType(FnMusicPlayerPage), findsOneWidget);
     expect(tester.widget<FnMusicPlayerPage>(find.byType(FnMusicPlayerPage)).effects, isFalse);
     expect(find.byType(MusicEffectStage), findsNothing);
+    expect(find.byType(MusicEffectSwitcher), findsNothing);
     expect(find.byType(HeroAmbience), findsOneWidget);
     Navigator.of(tester.element(find.byType(FnMusicPlayerPage))).pop();
     await tester.pumpAndSettle();
 
-    // 切到探索页签后再点悬浮条封面：默认进动效播放页（粒子专辑 + 左侧效果列表）。
+    // 切到探索页签后再点悬浮条封面：进探索版播放页——默认经典舞台 + 左侧列表。
     await tester.tap(find.byKey(const ValueKey('fnmusic-tab-explore')));
     await tester.pumpAndSettle();
     await tester.pumpAndSettle();
@@ -251,9 +328,19 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(FnMusicPlayerPage), findsOneWidget);
     expect(tester.widget<FnMusicPlayerPage>(find.byType(FnMusicPlayerPage)).effects, isTrue);
-    expect(find.byType(MusicEffectStage), findsOneWidget);
     expect(find.byType(MusicEffectSwitcher), findsOneWidget);
-    expect(find.text('粒子专辑'), findsOneWidget);
+    expect(find.text('经典'), findsOneWidget);
+    expect(find.text('星河'), findsOneWidget);
+    expect(find.byType(MusicEffectStage), findsNothing, reason: '探索版默认是经典舞台');
+    expect(_classicCover, findsOneWidget);
+
+    // 选「星河」后换成动态舞台 + 流光歌词 + 悬浮条。
+    await tester.tap(find.text('星河'));
+    await tester.pumpAndSettle();
+    expect(find.byType(MusicEffectStage), findsOneWidget);
+    expect(_stageEffect(tester), MusicStageEffect.starRiver);
+    expect(find.byType(MusicFlowLyrics), findsOneWidget);
+    expect(find.byType(MusicNowPlayingBar), findsOneWidget);
     await _drain(tester);
   });
 }

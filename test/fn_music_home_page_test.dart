@@ -26,6 +26,7 @@ import 'package:zerk_play/services/fnmusic/fn_music_api.dart';
 import 'package:zerk_play/ui/core/tv_scale.dart';
 import 'package:zerk_play/ui/pages/fn_music/fn_music_home_page.dart';
 import 'package:zerk_play/ui/pages/fn_music/fn_music_player_page.dart';
+import 'package:zerk_play/ui/pages/fn_music/music_now_playing_bar.dart';
 
 Map<String, Object?> songJson(int i, {String? title}) => {
   'guid': 't$i',
@@ -926,7 +927,7 @@ void main() {
     // 悬浮条在画面里（播放钮/上一首/队列圆钮都在）。
     final playIcon = find.byIcon(Icons.play_arrow_rounded);
     expect(playIcon, findsWidgets);
-    final bar = find.byWidgetPredicate((w) => w.runtimeType.toString() == '_NowPlayingBar');
+    final bar = find.byType(MusicNowPlayingBar);
     expect(bar, findsOneWidget);
 
     // 之前鼠标停在行区 450ms 后会被 AnimatedOpacity 淡出成 0；现在没有这层。
