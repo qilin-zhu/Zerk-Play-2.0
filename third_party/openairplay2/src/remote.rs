@@ -36,6 +36,9 @@ pub const COMMAND_STOP: u32 = 3;
 pub const COMMAND_NEXT_TRACK: u32 = 4;
 /// MediaRemote：上一首。
 pub const COMMAND_PREVIOUS_TRACK: u32 = 5;
+/// MediaRemote：跳到指定播放位置（参数 `kMRMediaRemoteOptionPlaybackPosition`，
+/// 单位为秒的浮点数）。
+pub const COMMAND_SEEK_TO_PLAYBACK_POSITION: u32 = 24;
 
 #[derive(Default)]
 struct State {
@@ -105,6 +108,24 @@ impl RemoteControl {
     /// 发送一条 MediaRemote 命令。返回 false 表示当前没有可用的 event
     /// channel（未连接 / 已断开）。
     pub fn send_media_remote_command(&self, command: u32) -> bool {
+        self.send_command_with(command, &[])
+    }
+
+    /// 让发送端跳到指定播放位置（毫秒）。使用 MediaRemote 命令
+    /// `SeekToPlaybackPosition`（24），位置以秒为单位的浮点数放在
+    /// `kMRMediaRemoteOptionPlaybackPosition`，其余字段与普通反控命令一致。
+    pub fn send_seek(&self, position_ms: u64) -> bool {
+        let seconds = position_ms as f64 / 1000.0;
+        self.send_command_with(
+            COMMAND_SEEK_TO_PLAYBACK_POSITION,
+            &[(
+                "kMRMediaRemoteOptionPlaybackPosition",
+                Value::Real(seconds),
+            )],
+        )
+    }
+
+    fn send_command_with(&self, command: u32, extra: &[(&str, Value)]) -> bool {
         let (tx, group_uuid) = {
             let state = self.lock();
             (
@@ -115,7 +136,7 @@ impl RemoteControl {
         let Some(tx) = tx else {
             return false;
         };
-        let Some(plist) = command_plist(command, group_uuid.as_deref()) else {
+        let Some(plist) = command_plist(command, group_uuid.as_deref(), extra) else {
             return false;
         };
         let request = command_request(&plist);
@@ -191,8 +212,9 @@ fn destination_archive(uid: &str) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-/// 构造 `sendMediaRemoteCommand` 的二进制 plist 消息体。
-fn command_plist(command: u32, group_uuid: Option<&str>) -> Option<Vec<u8>> {
+/// 构造 `sendMediaRemoteCommand` 的二进制 plist 消息体；`extra` 追加到
+/// `params` 里（如 seek 的播放位置）。
+fn command_plist(command: u32, group_uuid: Option<&str>, extra: &[(&str, Value)]) -> Option<Vec<u8>> {
     let mut command_dict = Dictionary::new();
     command_dict.insert("type".into(), Value::String("sendMediaRemoteCommand".into()));
     // Apple 的报文里这个值是字符串形式的编号（shairport-sync 同）。
@@ -222,6 +244,9 @@ fn command_plist(command: u32, group_uuid: Option<&str>) -> Option<Vec<u8>> {
             );
         }
     }
+    for (key, value) in extra {
+        params.insert((*key).into(), value.clone());
+    }
     command_dict.insert("params".into(), Value::Dictionary(params));
 
     let mut buf = Vec::new();
@@ -247,7 +272,7 @@ mod tests {
     #[test]
     fn command_request_carries_the_mediaremote_plist() {
         let group = "42354697-51F7-4E14-AAE1-FA5AA283CDB1";
-        let body = command_plist(COMMAND_TOGGLE_PLAY_PAUSE, Some(group)).unwrap();
+        let body = command_plist(COMMAND_TOGGLE_PLAY_PAUSE, Some(group), &[]).unwrap();
         let request = command_request(&body);
         let text = String::from_utf8_lossy(&request);
         assert!(text.starts_with("POST /command RTSP/1.0\r\nContent-Length: "));
@@ -325,5 +350,31 @@ mod tests {
         // 再次触发不会 panic（列表已清空）。
         remote.disconnect_all();
         assert!(!remote.is_event_connected());
+    }
+
+    #[tokio::test]
+    async fn send_seek_puts_position_in_mediaremote_params() {
+        let remote = RemoteControl::new();
+        assert!(!remote.send_seek(30_000));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        remote.attach_event(tx);
+        assert!(remote.send_seek(93_500));
+        let bytes = rx.recv().await.expect("seek request queued");
+        let split = bytes
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("header terminator");
+        let parsed = Value::from_reader(std::io::Cursor::new(&bytes[split + 4..])).unwrap();
+        let dict = parsed.as_dictionary().unwrap();
+        assert_eq!(
+            dict.get("modernMediaRemoteCommand").unwrap().as_string(),
+            Some("24")
+        );
+        let params = dict.get("params").unwrap().as_dictionary().unwrap();
+        let position = params
+            .get("kMRMediaRemoteOptionPlaybackPosition")
+            .and_then(|v| v.as_real())
+            .expect("seek position");
+        assert!((position - 93.5).abs() < 1e-6, "position: {position}");
     }
 }

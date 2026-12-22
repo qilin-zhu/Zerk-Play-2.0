@@ -214,7 +214,9 @@ class FnOsLandscapeCard extends StatelessWidget {
     return TvFocusable(
       autofocus: autofocus,
       focusNode: focusNode,
-      onSelect: onSelect,
+      // 键盘确认 / 点击卡片 = 中央圆钮：有 onPlay 时直接开播这一集，而不是
+      // 只跳到该集的详情页。
+      onSelect: onPlay ?? onSelect,
       onFocusChange: (f) => f ? onFocus?.call() : null,
       builder: (context, focused) => SizedBox(
         width: width,

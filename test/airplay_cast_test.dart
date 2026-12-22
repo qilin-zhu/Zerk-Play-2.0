@@ -123,7 +123,7 @@ void main() {
     expect(source.duration, const Duration(milliseconds: 269000));
     expect(source.paused, isFalse);
     expect(source.loading, isFalse);
-    expect(source.canSeek, isFalse);
+    expect(source.canSeek, isTrue);
     expect(source.hasPrev, isTrue);
     expect(source.hasNext, isTrue);
     expect(source.canRestart, isFalse);
@@ -140,14 +140,18 @@ void main() {
     source.togglePlay();
     source.previous();
     source.next();
-    expect(sent, ['toggle', 'previous', 'next']);
+    source.seekTo(const Duration(seconds: 93));
+    expect(sent, ['toggle', 'previous', 'next', 'seek:93000']);
+    expect(source.position, const Duration(seconds: 93));
 
     // AirPlay 1 会话没有反向控制，不显示上/下一首也不发命令。
     sent.clear();
     service.session.value = service.session.value!.copyWith(protocol: 'airplay1');
     expect(source.hasPrev, isFalse);
     expect(source.hasNext, isFalse);
+    expect(source.canSeek, isFalse);
     source.togglePlay();
+    source.seekTo(const Duration(seconds: 10));
     expect(sent, isEmpty);
 
     service.session.value = null;
@@ -167,6 +171,44 @@ void main() {
     service.handleEvent({'event': 'metadata', 'title': '晴天', 'artist': '周杰伦', 'album': '叶惠美'});
     service.exitSession();
     expect(sent, ['exit']);
+    expect(service.session.value, isNull, reason: '退出投屏后清空会话');
+  });
+
+  test('iPad 收到暂停命令 TEARDOWN 音频流：保留会话与投屏页，只标成暂停', () {
+    final service = AirplayService();
+    addTearDown(service.dispose);
+    final sent = <String>[];
+    service.commandOverride = (command) {
+      sent.add(command);
+      return true;
+    };
+    service.handleEvent({'event': 'session_started', 'protocol': 'airplay2', 'peer': 'ipad'});
+    service.handleEvent({'event': 'metadata', 'title': '晴天', 'artist': '周杰伦', 'album': '叶惠美'});
+    service.handleEvent({'event': 'progress', 'elapsed_ms': 12500, 'duration_ms': 269000});
+    service.handleEvent({'event': 'paused', 'paused': true});
+    service.handleEvent({'event': 'session_ended'});
+    final paused = service.session.value;
+    expect(paused, isNotNull, reason: '流 TEARDOWN 不应清空会话/关闭投屏页');
+    expect(paused!.title, '晴天');
+    expect(paused.artist, '周杰伦');
+    expect(paused.paused, isTrue);
+    expect(paused.active, isFalse);
+    expect(paused.positionMs, 12500);
+    expect(paused.durationMs, 269000);
+    // 仍然可以向同一连接上的 event channel 发播放命令让 iPad 重新起流。
+    expect(service.sendRemoteCommand('toggle'), isTrue);
+    expect(sent, ['toggle']);
+    // iPad 重新 SETUP 恢复播放：同一会话恢复，不重复开页/丢曲目。
+    service.handleEvent({'event': 'session_started', 'protocol': 'airplay2', 'peer': 'ipad'});
+    final resumed = service.session.value!;
+    expect(resumed.title, '晴天');
+    expect(resumed.paused, isFalse);
+    expect(resumed.active, isTrue);
+    // 用户按返回退出：清空会话，之后到达的 session_ended 不再影响界面。
+    service.exitSession();
+    expect(service.session.value, isNull);
+    service.handleEvent({'event': 'session_ended'});
+    expect(service.session.value, isNull);
   });
 
   testWidgets('AirPlay 投屏复用探索版播放页：经典版式 + 元数据匹配飞牛歌词，没有封面时用飞牛匹配封面（带 Cookie 头）', (tester) async {

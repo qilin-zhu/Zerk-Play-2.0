@@ -143,6 +143,28 @@ final class FnosClient {
 
   Future<Object?> post(String path, {Map<String, Object?>? body}) => _call('POST', path, body: body);
 
+  Future<Object?> put(String path, {Map<String, Object?>? body}) => _call('PUT', path, body: body);
+
+  Future<Object?> delete(String path, {Map<String, Object?>? body}) => _call('DELETE', path, body: body);
+
+  /// 收藏 / 取消收藏。`favorite` 是当前状态：已收藏时取消（DELETE），否则
+  /// 加入收藏（PUT），请求体都是 `{"item_guid": guid}`（同 FlyNarwhal）。
+  Future<Object?> setFavorite(String guid, bool favorite) {
+    final body = {'item_guid': guid};
+    return favorite
+        ? delete('/v/api/v1/item/favorite', body: body)
+        : put('/v/api/v1/item/favorite', body: body);
+  }
+
+  /// 标记已看 / 未看。`watched` 是当前状态：已看时取消（DELETE），否则标记
+  /// 已看（POST），请求体 `{"item_guid": guid}`（同 FlyNarwhal）。
+  Future<Object?> setWatched(String guid, bool watched) {
+    final body = {'item_guid': guid};
+    return watched
+        ? delete('/v/api/v1/item/watched', body: body)
+        : post('/v/api/v1/item/watched', body: body);
+  }
+
   /// Returns the token; the cookie is kept for later requests.
   Future<String> login(String username, String password) async {
     final data = await post('/v/api/v1/login', body: {

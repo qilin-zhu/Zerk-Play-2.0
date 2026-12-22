@@ -176,9 +176,9 @@ final class AirplayStageSource extends ChangeNotifier implements MusicStageSourc
   @override
   bool get hasNext => _remoteCapable;
 
-  /// AirPlay 是发送端主导：本端不能 seek。
+  /// AirPlay 2 支持把拖动映射成 MediaRemote 的 SeekToPlaybackPosition 命令。
   @override
-  bool get canSeek => false;
+  bool get canSeek => _remoteCapable;
 
   @override
   bool get canRestart => false;
@@ -216,7 +216,18 @@ final class AirplayStageSource extends ChangeNotifier implements MusicStageSourc
   void retry() {}
 
   @override
-  void seekTo(Duration target) {}
+  void seekTo(Duration target) {
+    if (!_remoteCapable) return;
+    final total = duration;
+    final clamped = target < Duration.zero
+        ? Duration.zero
+        : total > Duration.zero && target > total
+            ? total
+            : target;
+    // 先乐观更新进度条，避免松手后跳回旧位置；iPad 的进度事件到达后会校正。
+    _progress.value = clamped;
+    service.sendSeek(clamped);
+  }
 
   @override
   void previous() {

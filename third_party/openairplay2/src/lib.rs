@@ -75,7 +75,7 @@ pub use info::txt_records;
 pub use receiver::{Receiver, ReceiverBuilder};
 pub use remote::{
     RemoteControl, COMMAND_NEXT_TRACK, COMMAND_PAUSE, COMMAND_PLAY, COMMAND_PREVIOUS_TRACK,
-    COMMAND_STOP, COMMAND_TOGGLE_PLAY_PAUSE,
+    COMMAND_SEEK_TO_PLAYBACK_POSITION, COMMAND_STOP, COMMAND_TOGGLE_PLAY_PAUSE,
 };
 pub use sink::{AudioSink, SinkFactory};
 

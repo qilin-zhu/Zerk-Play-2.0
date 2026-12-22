@@ -885,10 +885,17 @@ fn parse_remote_command(name: &str) -> Option<u32> {
     }
 }
 
+/// 把 `seek:<毫秒>` 解析成目标播放位置（毫秒）。
+fn parse_seek_command(name: &str) -> Option<u64> {
+    let raw = name.strip_prefix("seek:")?.trim();
+    raw.parse::<u64>().ok()
+}
+
 /// 向当前 AirPlay 2 发送端（iPad / iPhone）发反向控制命令。
 ///
 /// 通过 sender 的加密事件通道发送 MediaRemote `sendMediaRemoteCommand`：
-/// `play` / `pause` / `toggle` / `stop` / `next` / `previous`。
+/// `play` / `pause` / `toggle` / `stop` / `next` / `previous`，以及
+/// `seek:<毫秒>`（`SeekToPlaybackPosition`）。
 /// `exit` / `disconnect` 表示「退出投屏」：先发暂停让 iPad 停止播放，稍后
 /// 断开当前 AirPlay 控制连接（发送端随之结束投屏，接收器继续待机）。
 /// 返回 0 表示命令已交给发送通道；`-1` 空指针、`-2` 非 UTF-8、`-3` 接收器
@@ -932,6 +939,9 @@ pub extern "C" fn zerk_airplay_command(command: *const c_char) -> i32 {
     }
 
     let Some(number) = parse_remote_command(&name) else {
+        if let Some(position_ms) = parse_seek_command(&name) {
+            return if remote.send_seek(position_ms) { 0 } else { -5 };
+        }
         return -4;
     };
     if remote.send_media_remote_command(number) {
@@ -1177,6 +1187,11 @@ mod tests {
         );
         assert_eq!(parse_remote_command("stop"), Some(openairplay2::COMMAND_STOP));
         assert_eq!(parse_remote_command("unknown"), None);
+        assert_eq!(parse_seek_command("seek:93500"), Some(93_500));
+        assert_eq!(parse_seek_command("seek:0"), Some(0));
+        assert_eq!(parse_seek_command("seek:"), None);
+        assert_eq!(parse_seek_command("seek:abc"), None);
+        assert_eq!(parse_seek_command("play"), None);
         // 没有启动接收器时，FFI 反控命令安全返回错误码而不是崩溃。
         assert!(zerk_airplay_command(std::ptr::null()) < 0);
         let name = CString::new("toggle").unwrap();

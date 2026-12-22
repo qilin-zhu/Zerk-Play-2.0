@@ -223,6 +223,7 @@ final class AirplayService {
         _log('收到 AirPlay 投屏会话：$_protocol（${jsonText(e['peer'])}）');
         final cur = _current ?? const AirplaySession();
         _setSession(cur.copyWith(protocol: _protocol, paused: false, active: true));
+        unawaited(_ensurePage());
       case 'metadata':
         _onMetadata(e);
       case 'artwork':
@@ -242,14 +243,22 @@ final class AirplayService {
         final paused = e['paused'] == true;
         _setSession(cur.copyWith(paused: paused));
         if (!paused) {
-          _pageDismissed = false;
           unawaited(_ensurePage());
         }
       case 'flushed':
         break;
       case 'session_ended':
-        _log('AirPlay 投屏会话结束');
-        _endSession();
+        // iPad/iPhone 在暂停或换歌时会先 TEARDOWN 当前音频流（同一连接稍后
+        // 重新 SETUP 恢复播放），并不代表用户退出投屏。此时保留会话与投屏
+        // 页，只标成暂停；只有用户按返回（exitSession）才真正退出。
+        final cur = _current;
+        if (cur != null && !_pageDismissed) {
+          _log('AirPlay 音频流暂停/结束（保留投屏页）');
+          _setSession(cur.copyWith(paused: true, active: false));
+        } else {
+          _log('AirPlay 投屏会话结束');
+          _endSession();
+        }
       case 'volume':
         break;
       case 'log':
@@ -283,7 +292,6 @@ final class AirplayService {
     );
     _setSession(next);
     if (next.hasMedia && !next.paused) {
-      _pageDismissed = false;
       unawaited(_ensurePage());
     }
   }
@@ -328,6 +336,13 @@ final class AirplayService {
     final sent = native.command(command);
     _log('反控命令 $command ${sent ? '已发送' : '未发送（无活动会话或发送端不支持）'}');
     return sent;
+  }
+
+  /// 拖动进度条：把目标播放位置以 `seek:<毫秒>` 交给原生层发 MediaRemote
+  /// 的 SeekToPlaybackPosition（命令 24）。返回是否已发送。
+  bool sendSeek(Duration target) {
+    final ms = target.inMilliseconds.clamp(0, 24 * 3600 * 1000);
+    return sendRemoteCommand('seek:$ms');
   }
 
   void _setSession(AirplaySession next) {
@@ -395,6 +410,13 @@ final class AirplayService {
     if (hadSession) sendRemoteCommand('exit');
     _pageDismissed = true;
     _popPage();
+    if (_route == null && hadSession) {
+      // 没有投屏页可关（或已关闭）：直接清空会话，避免旧曲目残留。
+      _current = null;
+      _protocol = '';
+      _artworkPath = '';
+      session.value = null;
+    }
   }
 
   void _popPage() {

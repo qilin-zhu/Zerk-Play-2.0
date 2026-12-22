@@ -122,8 +122,9 @@ final class FnOsPlayback {
   /// Runs one playback and completes when the player is dismissed.
   ///
   /// [fromStart] ignores the server-side resume position, for the "从头播放"
-  /// button next to the resume one.
-  Future<void> play(FnOsItem item, {bool fromStart = false}) async {
+  /// button next to the resume one. [audioGuid]/[subtitleGuid] are the tracks
+  /// picked on the detail page; null keeps whatever the server defaults to.
+  Future<void> play(FnOsItem item, {bool fromStart = false, String? audioGuid, String? subtitleGuid}) async {
     _item = item;
     final backend = createPlayer(
       navigator: navigator,
@@ -161,8 +162,8 @@ final class FnOsPlayback {
       _itemGuid = _s(map, 'guid') ?? item.guid;
       _mediaGuid = mediaGuid.isNotEmpty ? mediaGuid : videoGuid;
       _videoGuid = videoGuid;
-      _audioGuid = _s(map, 'audio_guid') ?? '';
-      _subtitleGuid = _s(map, 'subtitle_guid');
+      _audioGuid = audioGuid?.isNotEmpty == true ? audioGuid! : (_s(map, 'audio_guid') ?? '');
+      _subtitleGuid = subtitleGuid?.isNotEmpty == true ? subtitleGuid : _s(map, 'subtitle_guid');
       _durationHint = (((map['item'] as Map?)?['duration'] ?? map['duration']) as num?)?.toInt() ?? 0;
       final ts = fromStart ? 0 : ((map['ts'] as num?)?.toInt() ?? 0);
 
@@ -692,7 +693,8 @@ final class _ResolvedStream {
 
 /// Launches fnOS playback from a UI context. [fromStart] starts at 0 instead of
 /// the position the server reports for this item.
-Future<void> playFnOs(BuildContext context, FnOsItem item, {bool fromStart = false}) async {
+Future<void> playFnOs(BuildContext context, FnOsItem item,
+    {bool fromStart = false, String? audioGuid, String? subtitleGuid}) async {
   final services = AppServicesScope.read(context);
   final client = services.janus.fnos;
   if (client == null) return;
@@ -709,5 +711,5 @@ Future<void> playFnOs(BuildContext context, FnOsItem item, {bool fromStart = fal
     acceptInvalidCertificates: acceptInvalid,
     deviceId: deviceId,
   );
-  unawaited(playback.play(item, fromStart: fromStart));
+  unawaited(playback.play(item, fromStart: fromStart, audioGuid: audioGuid, subtitleGuid: subtitleGuid));
 }

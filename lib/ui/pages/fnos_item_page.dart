@@ -8,8 +8,10 @@ import '../../core/fnos/fnos_client.dart';
 import '../../core/fnos/fnos_item.dart';
 import '../../l10n/l10n.dart';
 import '../../playback/fnos_playback.dart' show playFnOs;
+import '../../playback/track_labels.dart';
 import '../../playback/versions.dart';
 import '../core/navigation.dart';
+import '../core/ui_sounds.dart';
 import '../focus/focus_zone.dart';
 import '../theme/tokens.dart';
 import '../widgets/backdrop.dart';
@@ -17,6 +19,7 @@ import '../widgets/common.dart';
 import '../widgets/media_badges.dart';
 import '../widgets/media_row.dart';
 import '../widgets/rows_scroll_view.dart';
+import '../widgets/side_panel.dart';
 import 'details_parts.dart' show OverviewText, SynopsisButton, endsAt, overviewIsLong, pageLeft;
 import 'fnos_cards.dart';
 import 'hero.dart' show formatRuntime;
@@ -46,10 +49,24 @@ class _FnOsItemPageState extends State<FnOsItemPage> {
   List<Map<String, Object?>> _seasons = const [];
   List<Map<String, Object?>> _episodes = const [];
   List<Map<String, Object?>> _persons = const [];
+  List<Map<String, Object?>> _similar = const [];
   Map<String, Object?>? _streams;
   String? _seasonGuid;
   String? _error;
   bool _busy = false;
+
+  /// 「播放」按钮要起播的那一集：tv 页由 `play/info` 给出的续播/下一集。
+  Map<String, Object?>? _playTargetEpisode;
+  int _playTargetTs = 0;
+  int _similarGen = 0;
+
+  /// 详情页选中的音轨/字幕轨（下标对应 stream list 里的同类型流）。
+  int? _audioIndex;
+  int? _subtitleIndex;
+  String? _audioGuid;
+  String? _subtitleGuid;
+  bool _watchedBusy = false;
+  bool _favBusy = false;
 
   final _scroll = RevealController(mode: RevealMode.minimal, margin: 140);
   final _playNode = FocusNode(debugLabel: 'fnos-play');
@@ -113,6 +130,11 @@ class _FnOsItemPageState extends State<FnOsItemPage> {
       if (type == 'movie' || type == 'video' || type == 'episode') {
         unawaited(_loadStreams());
       }
+      if (type == 'tv') {
+        // 剧集页的「播放」按钮要播哪一集由 play/info 决定（续播集或下一集）。
+        unawaited(_loadPlayTarget());
+      }
+      unawaited(_loadSimilar());
 
       if (seasons.length == 1) {
         await _loadEpisodes(_guid(seasons.first));
@@ -205,10 +227,224 @@ class _FnOsItemPageState extends State<FnOsItemPage> {
       final raw = await client.streamList(widget.guid);
       final map = raw is Map ? Map<String, Object?>.from(raw) : null;
       if (map == null || !mounted) return;
-      setState(() => _streams = map);
+      setState(() {
+        _streams = map;
+        final subs = _maps(map['subtitle_streams']);
+        final audios = _maps(map['audio_streams']);
+        if (_subtitleIndex == null) {
+          final def = subs.indexWhere((s) => s['is_default'] == true || '${s['is_default']}' == '1');
+          if (def >= 0) {
+            _subtitleIndex = def;
+            _subtitleGuid = _s(subs[def], 'guid');
+          }
+        }
+        if (_audioIndex == null && audios.length > 1) {
+          final def = audios.indexWhere((a) => a['is_default'] == true || '${a['is_default']}' == '1');
+          final i = def >= 0 ? def : 0;
+          _audioIndex = i;
+          _audioGuid = _s(audios[i], 'guid');
+        }
+      });
     } catch (e) {
       debugPrint('[fnos] stream list: $e');
     }
+  }
+
+  /// 从 `play/info` 响应里取出可播的那一集（tv 页的续播集/首集）。
+  Map<String, Object?>? _episodeOfPlayInfo(Map<String, Object?> info) {
+    final raw = info['item'];
+    final ep = raw is Map ? Map<String, Object?>.from(raw) : <String, Object?>{};
+    final guid = _s(info, 'guid');
+    if (_s(ep, 'guid') == null && guid != null) ep['guid'] = guid;
+    if (ep['guid'] == null) return null;
+    if (_s(ep, 'type') == null) ep['type'] = _s(info, 'type') ?? 'Episode';
+    return ep;
+  }
+
+  Future<void> _loadPlayTarget() async {
+    final client = _client;
+    if (client == null) return;
+    try {
+      final raw = await client.playInfo(widget.guid);
+      if (raw is! Map || !mounted) return;
+      final info = Map<String, Object?>.from(raw);
+      final ep = _episodeOfPlayInfo(info);
+      setState(() {
+        _playTargetEpisode = ep;
+        _playTargetTs = (info['ts'] as num?)?.toInt() ?? 0;
+      });
+    } catch (e) {
+      debugPrint('[fnos] play target: $e');
+    }
+  }
+
+  /// 同类型里按共同类型标签（genres）数量与评分挑出的类似推荐。
+  Future<void> _loadSimilar() async {
+    final client = _client;
+    if (client == null) return;
+    final detail = _detail;
+    if (detail == null) return;
+    final type = detail['type']?.toString().toLowerCase() ?? '';
+    final kind = switch (type) {
+      'movie' => 'Movie',
+      'tv' || 'season' || 'episode' => 'TV',
+      _ => null,
+    };
+    if (kind == null) return;
+    final gen = ++_similarGen;
+    final wanted = <String>{
+      for (final g in (detail['genres'] is List ? detail['genres'] as List : const [])) '$g',
+    };
+    List<Map<String, Object?>> pool = const [];
+    try {
+      final raw = await client.itemList(types: [kind], pageSize: 30);
+      final list = raw is Map ? raw['list'] : raw;
+      pool = [for (final e in _maps(list)) Map<String, Object?>.from(e)];
+    } catch (e) {
+      debugPrint('[fnos] similar list: $e');
+      try {
+        final raw = await client.search(_heading(detail));
+        final list = raw is Map ? raw['list'] : raw;
+        pool = [for (final e in _maps(list)) Map<String, Object?>.from(e)]
+            .where((e) => (e['type']?.toString().toLowerCase() ?? '') == kind.toLowerCase())
+            .toList();
+      } catch (e2) {
+        debugPrint('[fnos] similar search: $e2');
+        return;
+      }
+    }
+    final seen = <String>{};
+    final selfTitle = (type == 'episode' ? _s(detail, 'tv_title') : _s(detail, 'title')) ?? '';
+    final items = pool.where((e) {
+      final g = _guid(e);
+      if (g.isEmpty || g == widget.guid || !seen.add(g)) return false;
+      if (selfTitle.isNotEmpty && (e['title']?.toString() ?? '') == selfTitle) return false;
+      final t = e['type']?.toString().toLowerCase();
+      return t == null || t.isEmpty || t == kind.toLowerCase();
+    }).toList();
+    int shared(Map<String, Object?> m) {
+      final g = m['genres'];
+      if (g is! List) return 0;
+      var n = 0;
+      for (final x in g) {
+        if (wanted.contains('$x')) n++;
+      }
+      return n;
+    }
+
+    double vote(Map<String, Object?> m) => double.tryParse(m['vote_average']?.toString() ?? '') ?? 0;
+    items.sort((a, b) {
+      final s = shared(b).compareTo(shared(a));
+      return s != 0 ? s : vote(b).compareTo(vote(a));
+    });
+    if (!mounted || gen != _similarGen) return;
+    setState(() => _similar = items.take(14).toList());
+  }
+
+  bool get _favorite => _detail?['is_favorite']?.toString() == '1';
+
+  bool get _watched => _detail == null
+      ? (widget.seed?.watched ?? false)
+      : (_detail!['watched']?.toString() == '1' || _detail!['is_watched']?.toString() == '1');
+
+  Future<void> _toggleWatched() async {
+    final detail = _detail;
+    final client = _client;
+    if (detail == null || client == null || _watchedBusy) return;
+    final next = !_watched;
+    setState(() => _watchedBusy = true);
+    try {
+      await client.setWatched(widget.guid, _watched);
+      if (!mounted) return;
+      setState(() {
+        _detail = {
+          ...detail,
+          'watched': next ? '1' : '0',
+          'is_watched': next ? '1' : '0',
+          if (next) 'ts': 0,
+        };
+        _watchedBusy = false;
+      });
+    } catch (e) {
+      debugPrint('[fnos] watched: $e');
+      if (!mounted) return;
+      setState(() => _watchedBusy = false);
+      UiSounds.play(UiSound.error);
+    }
+  }
+
+  Future<void> _toggleFavorite() async {
+    final detail = _detail;
+    final client = _client;
+    if (detail == null || client == null || _favBusy) return;
+    final next = !_favorite;
+    setState(() => _favBusy = true);
+    try {
+      await client.setFavorite(widget.guid, _favorite);
+      if (!mounted) return;
+      setState(() {
+        _detail = {...detail, 'is_favorite': next ? '1' : '0'};
+        _favBusy = false;
+      });
+    } catch (e) {
+      debugPrint('[fnos] favorite: $e');
+      if (!mounted) return;
+      setState(() => _favBusy = false);
+      UiSounds.play(UiSound.error);
+    }
+  }
+
+  Future<void> _pickSubtitle() async {
+    final source = _sourceInfo;
+    if (source == null || source.subtitleStreams.isEmpty) return;
+    final l10n = context.l10n;
+    final subs = source.subtitleStreams;
+    final chosen = await showSidePanel<int>(
+      context,
+      title: l10n.subtitles,
+      options: [
+        PanelOption(value: -1, title: l10n.subtitleOff, selected: _subtitleIndex == null),
+        for (final (i, sub) in subs.indexed)
+          PanelOption(
+            value: i,
+            title: TrackLabels.title(sub, l10n),
+            subtitle: TrackLabels.detail(sub, l10n),
+            selected: _subtitleIndex == i,
+          ),
+      ],
+    );
+    if (chosen == null || !mounted) return;
+    final raw = _maps(_streams?['subtitle_streams'] ?? const []);
+    setState(() {
+      _subtitleIndex = chosen < 0 ? null : chosen;
+      _subtitleGuid = _subtitleIndex != null && _subtitleIndex! < raw.length ? _s(raw[_subtitleIndex!], 'guid') : null;
+    });
+  }
+
+  Future<void> _pickAudio() async {
+    final source = _sourceInfo;
+    if (source == null || source.audioStreams.isEmpty) return;
+    final l10n = context.l10n;
+    final audios = source.audioStreams;
+    final chosen = await showSidePanel<int>(
+      context,
+      title: l10n.audio,
+      options: [
+        for (final (i, a) in audios.indexed)
+          PanelOption(
+            value: i,
+            title: TrackLabels.title(a, l10n),
+            subtitle: TrackLabels.detail(a, l10n),
+            selected: _audioIndex == i,
+          ),
+      ],
+    );
+    if (chosen == null || !mounted) return;
+    final raw = _maps(_streams?['audio_streams'] ?? const []);
+    setState(() {
+      _audioIndex = chosen;
+      _audioGuid = chosen < raw.length ? _s(raw[chosen], 'guid') : null;
+    });
   }
 
   Future<void> _loadEpisodes(String guid) async {
@@ -323,7 +559,7 @@ class _FnOsItemPageState extends State<FnOsItemPage> {
       list.add(convert(s, MediaStreamType.subtitle));
     }
     if (list.isEmpty) return null;
-    final files = _maps(streams['file_stream']);
+    final files = _maps(streams['files']).isNotEmpty ? _maps(streams['files']) : _maps(streams['file_stream']);
     final file = files.isEmpty ? const <Object?, Object?>{} : files.first;
     final name = _s(file, 'file_name') ?? _s(file, 'path') ?? _s(_detail ?? const {}, 'file_name');
     return MediaSourceInfo(
@@ -361,7 +597,37 @@ class _FnOsItemPageState extends State<FnOsItemPage> {
   Future<void> _play({bool fromStart = false}) async {
     final detail = _detail;
     if (detail == null) return;
-    await playFnOs(context, _itemOf(detail), fromStart: fromStart);
+    final type = detail['type']?.toString().toLowerCase() ?? '';
+    FnOsItem item;
+    if (type == 'tv') {
+      // 剧集页：播放 play/info 指向的那一集（续播集或下一集）；还没取到就
+      // 现取一次，实在不行退回第一集。
+      var ep = _playTargetEpisode;
+      if (ep == null) {
+        final client = _client;
+        if (client != null) {
+          try {
+            final info = await client.playInfo(widget.guid);
+            if (info is Map) ep = _episodeOfPlayInfo(Map<String, Object?>.from(info));
+          } catch (e) {
+            debugPrint('[fnos] play target fallback: $e');
+          }
+        }
+        ep ??= _orderedEpisodes(false).where((e) => _guid(e).isNotEmpty).firstOrNull;
+      }
+      if (ep == null || !mounted) return;
+      item = _itemOf(ep);
+    } else {
+      item = _itemOf(detail);
+    }
+    await playFnOs(context, item, fromStart: fromStart, audioGuid: _audioGuid, subtitleGuid: _subtitleGuid);
+  }
+
+  String? _episodeCode(Map m) {
+    final season = (m['season_number'] as num?)?.toInt() ?? 0;
+    final episode = (m['episode_number'] as num?)?.toInt() ?? 0;
+    if (season <= 0 && episode <= 0) return _s(m, 'title');
+    return [if (season > 0) 'S$season', if (episode > 0) 'E$episode'].join(' · ');
   }
 
   void _openEpisode(Map<String, Object?> episode) {
@@ -401,10 +667,27 @@ class _FnOsItemPageState extends State<FnOsItemPage> {
     final resume = _resumeSeconds > 0 ? Duration(seconds: _resumeSeconds) : null;
     final duration = _durationSeconds > 0 ? Duration(seconds: _durationSeconds) : null;
     final type = (detail?['type']?.toString() ?? seed?.type ?? '').toLowerCase();
-    final playable = type == 'movie' || type == 'video' || type == 'episode';
-    final watched = detail == null
-        ? (seed?.watched ?? false)
-        : (detail['watched']?.toString() == '1' || detail['is_watched']?.toString() == '1');
+    final playable = type == 'movie' || type == 'video' || type == 'episode' || type == 'tv';
+    final watched = _watched;
+    final favorite = _favorite;
+    final tvEpisode = type == 'tv' ? _playTargetEpisode : null;
+    final tvCode = tvEpisode == null ? '' : _episodeCode(tvEpisode) ?? '';
+    final playLabel = type == 'tv'
+        ? (tvEpisode == null || tvCode.isEmpty
+            ? l10n.play
+            : _playTargetTs > 0
+                ? l10n.resumeEpisode(tvCode)
+                : l10n.playEpisode(tvCode))
+        : resume != null
+            ? l10n.resumeTimeLeft(formatRuntime(l10n, (duration ?? resume) - resume) ?? '')
+            : l10n.play;
+    final canRestart = type == 'tv' ? _playTargetTs > 0 : resume != null;
+    final subtitle = _subtitleIndex == null || source == null || _subtitleIndex! >= source.subtitleStreams.length
+        ? null
+        : source.subtitleStreams[_subtitleIndex!];
+    final audio = _audioIndex == null || source == null || _audioIndex! >= source.audioStreams.length
+        ? null
+        : source.audioStreams[_audioIndex!];
     final overview = _s(detail ?? const {}, 'overview') ?? _s(detail ?? const {}, 'overviews');
     final episodes = _orderedEpisodes(s.settings.episodesDescending);
     final currentIndex = episodes.indexWhere((e) => _guid(e) == widget.guid);
@@ -439,20 +722,46 @@ class _FnOsItemPageState extends State<FnOsItemPage> {
                   if (playable)
                     TvButton(
                       focusNode: _playNode,
-                      label: resume != null
-                          ? l10n.resumeTimeLeft(formatRuntime(l10n, (duration ?? resume) - resume) ?? '')
-                          : l10n.play,
+                      label: playLabel,
                       icon: Icons.play_arrow_rounded,
                       primary: true,
                       onSelect: _play,
                     ),
-                  if (playable && resume != null)
+                  if (playable && canRestart)
                     TvButton(
                       label: l10n.fromBeginning,
                       icon: Icons.replay_rounded,
                       onSelect: () => _play(fromStart: true),
                     ),
+                  if ((source?.subtitleStreams.length ?? 0) > 0)
+                    TvButton(
+                      label: subtitle == null ? l10n.subtitlesOff : TrackLabels.title(subtitle, l10n),
+                      icon: Icons.subtitles_rounded,
+                      collapsed: true,
+                      onSelect: _pickSubtitle,
+                    ),
+                  if ((source?.audioStreams.length ?? 0) > 1)
+                    TvButton(
+                      label: audio == null
+                          ? l10n.audio
+                          : '${TrackLabels.title(audio, l10n)} · ${TrackLabels.audioCodec(audio)}',
+                      icon: Icons.graphic_eq_rounded,
+                      collapsed: true,
+                      onSelect: _pickAudio,
+                    ),
                   if (overviewIsLong(overview)) SynopsisButton(title: heading, text: overview!),
+                  TvButton(
+                    label: watched ? l10n.watched : l10n.markWatched,
+                    icon: watched ? Icons.check_circle_rounded : Icons.check_circle_outline_rounded,
+                    collapsed: true,
+                    onSelect: _toggleWatched,
+                  ),
+                  TvButton(
+                    label: l10n.favorite,
+                    icon: favorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                    collapsed: true,
+                    onSelect: _toggleFavorite,
+                  ),
                   if (_isEpisode && parentGuid != null && parentGuid.isNotEmpty)
                     TvButton(
                       label: l10n.goToSeries,
@@ -539,6 +848,19 @@ class _FnOsItemPageState extends State<FnOsItemPage> {
               const SizedBox(height: Zs.rowGap),
             ],
             if (_persons.isNotEmpty) CastPeopleRow(persons: _persons, client: client),
+            if (_similar.isNotEmpty) ...[
+              if (_persons.isNotEmpty) const SizedBox(height: Zs.rowGap),
+              MediaRow(
+                left: pageLeft,
+                title: l10n.moreLikeThis,
+                height: Zs.posterWidth * 1.5 + 100,
+                itemCount: _similar.length,
+                itemBuilder: (context, i) => Padding(
+                  padding: const EdgeInsets.only(top: 14),
+                  child: FnOsPosterCard(item: _itemOf(_similar[i]), width: Zs.posterWidth),
+                ),
+              ),
+            ],
             if (version != null) _techInfo(version, source!),
           ],
         ),
