@@ -26,6 +26,9 @@ oboe = "0.6.1"
 [target.'cfg(not(target_os = "android"))'.dependencies]
 cpal = "0.17"
 
+[target.'cfg(windows)'.dependencies]
+socket2 = "0.6"
+
 [patch.crates-io]
 if-addrs = { path = "../../third_party/if_addrs" }
 

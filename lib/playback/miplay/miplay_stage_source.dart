@@ -134,8 +134,10 @@ final class MiplayStageSource extends ChangeNotifier implements MusicStageSource
     final s = _session;
     if (s == null || !s.hasMedia) return null;
     final artwork = s.artwork.trim();
-    final useMatched = artwork.isEmpty && _matchedCover.isNotEmpty;
-    final cover = artwork.isNotEmpty ? artwork : _matchedCover;
+    // 优先用飞牛曲库搜索到的封面：手机推来的 artwork 常是本机/外网地址，
+    // 这台设备取不到就会变成空白；曲库没搜到才退回手机 artwork。
+    final useMatched = _matchedCover.isNotEmpty;
+    final cover = useMatched ? _matchedCover : artwork;
     return StageTrack(
       id: '${s.trackId}|${s.title}|${s.artist}|${s.album}',
       title: s.title.trim(),
@@ -143,8 +145,8 @@ final class MiplayStageSource extends ChangeNotifier implements MusicStageSource
       album: s.album.trim(),
       coverUrl: cover,
       coverThumbUrl: cover,
-      // 飞牛曲库匹配来的封面在 NAS 上，必须带 music-token Cookie 才能取到；
-      // 手机推的 artwork 地址是手机/外部的，不带飞牛头。
+      // 飞牛曲库匹配来的封面在 NAS 上，带 music-token Cookie 取；手机推的
+      // artwork 地址是手机/外部的，不带飞牛头。
       coverHeaders: useMatched ? api?.coverHeaders() : null,
     );
   }

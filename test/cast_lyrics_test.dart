@@ -233,12 +233,20 @@ void main() {
       final cover = await CastLyricResolver(api).resolveCover(_meta('晴天', artist: '周杰伦'));
       expect(cover, contains('/api/v1/static/cover'));
       expect(cover, contains('size=1600'));
+      // 搜索有结果但没有一首能按歌名/歌手通过评分时，默认退回第一首的封面。
       final other = _song('t9', '七里香', '周杰伦');
-      final none = _api(search: (q) => [_json(other)]);
+      final raw = _api(search: (q) => [_json(other)]);
+      expect(
+        await CastLyricResolver(raw).resolveCover(_meta('晴天', artist: '周杰伦')),
+        contains('coverId=c_t9'),
+      );
+      // 搜索完全没结果 / 没 api / 没标题才返回空串。
+      final none = _api(search: (q) => const []);
       expect(await CastLyricResolver(none).resolveCover(_meta('晴天', artist: '周杰伦')), '');
       expect(await CastLyricResolver(null).resolveCover(_meta('晴天', artist: '周杰伦')), '');
       expect(await CastLyricResolver(api).resolveCover(const DidlMeta()), '');
       api.close();
+      raw.close();
       none.close();
     });
   });

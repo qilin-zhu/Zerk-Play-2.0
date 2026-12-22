@@ -150,9 +150,11 @@ final class DlnaCastStageSource extends ChangeNotifier implements MusicStageSour
     final info = _cast.now.value;
     if (info == null) return null;
     final artwork = info.artwork?.trim() ?? '';
-    final useArtwork = artwork.isNotEmpty && Uri.tryParse(artwork)?.hasScheme == true;
-    final useMatched = !useArtwork && _matchedCover.isNotEmpty;
-    final cover = useArtwork ? artwork : _matchedCover;
+    final artworkOk = artwork.isNotEmpty && Uri.tryParse(artwork)?.hasScheme == true;
+    // 飞牛曲库搜到的封面优先（控制点给的 albumArtURI 常常带 token 或不可达），
+    // 没匹配到才退回 DIDL 自带封面。
+    final useMatched = _matchedCover.isNotEmpty;
+    final cover = useMatched ? _matchedCover : (artworkOk ? artwork : '');
     return StageTrack(
       id: info.uri.toString(),
       title: info.title?.trim() ?? '',

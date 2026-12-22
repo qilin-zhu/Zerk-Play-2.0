@@ -155,7 +155,7 @@ void main() {
     await tester.pumpAndSettle();
     final stage = tester.widget<MusicEffectStage>(find.byType(MusicEffectStage));
     expect(stage.effect, MusicStageEffect.starRiver);
-    expect(stage.coverUrl, 'http://192.168.1.2/art.jpg');
+    expect(stage.coverUrl, contains('/api/v1/static/cover'));
     final flow = tester.widget<MusicFlowLyrics>(find.byType(MusicFlowLyrics));
     expect(flow.lines.map((l) => l.text).toList(), ['第一句歌词', '正在唱的这句', '下一句歌词']);
     expect(find.byType(MusicNowPlayingBar), findsOneWidget);
@@ -281,7 +281,7 @@ void main() {
     );
   });
 
-  testWidgets('DLNA 音频投屏：DIDL 自带封面时不带飞牛 Cookie 头', (tester) async {
+  testWidgets('DLNA 音频投屏：曲库搜到的封面优先于 DIDL 自带封面；搜不到才退回自带封面', (tester) async {
     final api = _mockApi(
       byQuery: {
         '晴天 周杰伦': [_track('t1', '晴天', '周杰伦', '叶惠美', 269)],
@@ -307,8 +307,30 @@ void main() {
     final source = DlnaCastStageSource(cast: cast, api: api);
     addTearDown(source.dispose);
     await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump(const Duration(milliseconds: 50));
     final track = source.track!;
-    expect(track.coverUrl, 'http://192.168.1.2/art.jpg');
-    expect(track.coverHeaders, isNull);
+    expect(track.coverUrl, contains('/api/v1/static/cover'));
+    expect(track.coverHeaders?['Cookie'], 'music-token=tok123');
+
+    // 曲库完全不命中（搜不到歌）时退回 DIDL 自带封面，且不带飞牛 Cookie。
+    final emptyApi = _mockApi(byQuery: const {}, lyrics: const {}, requests: []);
+    emptyApi.token = 'tok123';
+    addTearDown(emptyApi.close);
+    final cast2 = DlnaCast(acceptInvalidCertificates: false);
+    addTearDown(cast2.dispose);
+    cast2.now.value = DlnaCastInfo(
+      uri: Uri.parse('http://192.168.1.9/music/other.mp3'),
+      title: '完全搜不到的歌',
+      artist: '没人',
+      isAudio: true,
+      artwork: 'http://192.168.1.2/art.jpg',
+    );
+    final source2 = DlnaCastStageSource(cast: cast2, api: emptyApi);
+    addTearDown(source2.dispose);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump(const Duration(milliseconds: 50));
+    final track2 = source2.track!;
+    expect(track2.coverUrl, 'http://192.168.1.2/art.jpg');
+    expect(track2.coverHeaders, isNull);
   });
 }

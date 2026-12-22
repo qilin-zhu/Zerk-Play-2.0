@@ -302,7 +302,7 @@ void main() {
     await _drain(tester);
   });
 
-  testWidgets('妙播手机推了 artwork 时用它且不带飞牛 Cookie 头', (tester) async {
+  testWidgets('妙播曲库搜到的封面优先于手机 artwork；搜不到才退回 artwork 且不带飞牛 Cookie 头', (tester) async {
     final requests = <Uri>[];
     final api = _mockApi(
       byQuery: {
@@ -328,9 +328,31 @@ void main() {
     });
     await _pump(tester, const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 100));
     final track = source.track!;
-    expect(track.coverUrl, 'http://192.168.1.5/cover.jpg');
-    expect(track.coverHeaders, isNull);
+    expect(track.coverUrl, contains('/api/v1/static/cover'));
+    expect(track.coverHeaders?['Cookie'], 'music-token=tok456');
+
+    final emptyApi = _mockApi(byQuery: const {}, lyrics: const {}, requests: []);
+    emptyApi.token = 'tok456';
+    addTearDown(emptyApi.close);
+    final service2 = MiplayService();
+    addTearDown(service2.dispose);
+    service2.session.value = const MiplaySession(
+      title: '完全搜不到的歌',
+      artist: '没人',
+      artwork: 'http://192.168.1.5/cover.jpg',
+      lyrics: '[00:00.00]手机内嵌歌词',
+      playing: true,
+    );
+    final source2 = MiplayStageSource(service: service2, api: emptyApi);
+    addTearDown(source2.dispose);
+    await _pump(tester, const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 100));
+    final track2 = source2.track!;
+    expect(track2.coverUrl, 'http://192.168.1.5/cover.jpg');
+    expect(track2.coverHeaders, isNull);
     await _drain(tester);
   });
 }

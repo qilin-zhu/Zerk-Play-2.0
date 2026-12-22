@@ -119,8 +119,9 @@ final class AirplayStageSource extends ChangeNotifier implements MusicStageSourc
     final s = _session;
     if (s == null || !s.hasMedia) return null;
     final artwork = s.artworkUrl.trim();
-    final useMatched = artwork.isEmpty && _matchedCover.isNotEmpty;
-    final cover = artwork.isNotEmpty ? artwork : _matchedCover;
+    // 飞牛曲库按元数据搜到的封面优先；搜不到才用发送端推来的 artwork。
+    final useMatched = _matchedCover.isNotEmpty;
+    final cover = useMatched ? _matchedCover : artwork;
     return StageTrack(
       id: '${s.title}|${s.artist}|${s.album}',
       title: s.title.trim(),

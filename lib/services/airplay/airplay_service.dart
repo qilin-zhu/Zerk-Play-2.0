@@ -189,6 +189,7 @@ final class AirplayService {
       case 'session_started':
         _protocol = jsonText(e['protocol']);
         _pageDismissed = false;
+        _log('收到 AirPlay 投屏会话：$_protocol（${jsonText(e['peer'])}）');
         final cur = _current ?? const AirplaySession();
         _setSession(cur.copyWith(protocol: _protocol, paused: false, active: true));
       case 'metadata':
@@ -216,6 +217,7 @@ final class AirplayService {
       case 'flushed':
         break;
       case 'session_ended':
+        _log('AirPlay 投屏会话结束');
         _endSession();
       case 'volume':
         break;

@@ -109,7 +109,13 @@ final class CastLyricResolver {
       } catch (_) {
         continue;
       }
+      // 先按可信度排序取前几首；匹配不上任何候选时退回搜索结果第一首，
+      // 保证「歌名 歌手」搜到歌就默认显示第一张封面（投屏页不能空封面）。
       for (final song in rankSongs(songs, meta).take(3)) {
+        final cover = api.coverUrl(song.coverId, size: 1600);
+        if (cover.isNotEmpty) return cover;
+      }
+      for (final song in songs) {
         final cover = api.coverUrl(song.coverId, size: 1600);
         if (cover.isNotEmpty) return cover;
       }

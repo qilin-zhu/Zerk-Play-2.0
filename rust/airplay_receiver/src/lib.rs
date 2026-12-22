@@ -41,6 +41,10 @@ use std::time::Duration;
 struct ActiveReceivers {
     runtime: Option<tokio::runtime::Runtime>,
     mdns: Option<ServiceDaemon>,
+    /// Windows 上接收器先绑 `[::]:port`（默认 v6only 不接受 IPv4），占住 IPv6
+    /// 端口迫使它们回退到 `0.0.0.0:port`——iOS 设备走 IPv4 才连得上。
+    #[cfg(windows)]
+    _v6_guards: Vec<socket2::Socket>,
 }
 
 fn slot() -> &'static Mutex<Option<ActiveReceivers>> {
@@ -331,6 +335,21 @@ fn host_label(name: &str, mac: [u8; 6]) -> String {
     format!("{label}-{}", &mac_hex(mac)[6..].to_ascii_lowercase())
 }
 
+/// 提前以 v6only 方式占住 `[::]:port`，让上游接收器 `TcpListener::bind([::])`
+/// 失败后改绑 `0.0.0.0:port`。Windows 上 IPv6 通配套接字默认不接受 IPv4
+/// 映射连接（Linux/Android 默认双栈，不需要这一步）。
+#[cfg(windows)]
+fn hold_ipv6_port(port: u16) -> Option<socket2::Socket> {
+    let socket = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::STREAM, Some(socket2::Protocol::TCP)).ok()?;
+    if socket.set_only_v6(true).is_err() {
+        return None;
+    }
+    let addr: std::net::SocketAddr = (std::net::Ipv6Addr::UNSPECIFIED, port).into();
+    socket.bind(&addr.into()).ok()?;
+    socket.listen(1).ok()?;
+    Some(socket)
+}
+
 fn register_service(
     mdns: &ServiceDaemon,
     service_type: &str,
@@ -505,6 +524,21 @@ pub extern "C" fn zerk_airplay_start(config_json: *const c_char) -> *mut c_char 
             .map_err(|error| format!("创建异步运行时失败：{error}"))?;
 
         let mut started = false;
+        #[cfg(windows)]
+        let mut v6_guards: Vec<socket2::Socket> = Vec::new();
+        #[cfg(windows)]
+        {
+            if config.airplay1 {
+                if let Some(socket) = hold_ipv6_port(config.port1) {
+                    v6_guards.push(socket);
+                }
+            }
+            if config.airplay2 {
+                if let Some(socket) = hold_ipv6_port(config.port2) {
+                    v6_guards.push(socket);
+                }
+            }
+        }
         if config.airplay1 {
             let receiver = Receiver1::builder()
                 .name(config.name.clone())
@@ -583,6 +617,8 @@ pub extern "C" fn zerk_airplay_start(config_json: *const c_char) -> *mut c_char 
         *lock_slot() = Some(ActiveReceivers {
             runtime: Some(runtime),
             mdns: Some(mdns),
+            #[cfg(windows)]
+            _v6_guards: v6_guards,
         });
         enqueue_json(json!({
             "event": "ready",
@@ -700,6 +736,90 @@ mod tests {
         assert_eq!(props.get("txtvers").map(String::as_str), Some("1"));
         assert_eq!(props.get("cn").map(String::as_str), Some("0,1"));
         assert_eq!(props.len(), 2);
+    }
+
+    #[test]
+    fn v6_guard_forces_ipv4_fallback_listener() {
+        let probe = std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        #[cfg(windows)]
+        let guard = hold_ipv6_port(port).expect("hold v6 port");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = runtime.block_on(async {
+            match tokio::net::TcpListener::bind((std::net::Ipv6Addr::UNSPECIFIED, port)).await {
+                Ok(l) => l,
+                Err(_) => tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
+                    .await
+                    .expect("v4 fallback"),
+            }
+        });
+        // 关键断言：IPv4 连得上（Windows 上没占住 IPv6 时会 ConnectionRefused）。
+        let stream = std::net::TcpStream::connect(("127.0.0.1", port));
+        assert!(stream.is_ok(), "ipv4 connect failed: {:?}", stream.err());
+        drop(stream);
+        drop(listener);
+        #[cfg(windows)]
+        drop(guard);
+    }
+
+    #[test]
+    fn start_accepts_ipv4_and_serves_info() {
+        let dir = std::env::temp_dir().join(format!("zerk-airplay-it-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = json!({
+            "name": "IT Room",
+            "device_id": "integration-device",
+            "artwork_dir": dir.join("art").to_string_lossy(),
+            "identity_path": dir.join("identity").to_string_lossy(),
+            "port1": 50123,
+            "port2": 50124,
+        });
+        let raw = CString::new(config.to_string()).unwrap();
+        let err = zerk_airplay_start(raw.as_ptr());
+        struct Stop(PathBuf);
+        impl Drop for Stop {
+            fn drop(&mut self) {
+                zerk_airplay_stop();
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _stop = Stop(dir);
+        if !err.is_null() {
+            let message = unsafe { CStr::from_ptr(err) }.to_string_lossy().into_owned();
+            zerk_airplay_free_string(err);
+            panic!("start failed: {message}");
+        }
+
+        // port2：AirPlay 2 控制端口必须接受 IPv4，并响应 /info。
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", 50124)).expect("connect port2");
+        use std::io::{Read, Write};
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream
+            .write_all(b"GET /info RTSP/1.0\r\nCSeq: 1\r\n\r\n")
+            .unwrap();
+        let mut buf = [0u8; 1024];
+        let n = stream.read(&mut buf).expect("read info");
+        let response = String::from_utf8_lossy(&buf[..n]);
+        assert!(response.starts_with("RTSP/1.0 200"), "unexpected info response: {response}");
+        drop(stream);
+
+        // port1：AirPlay 1 RTSP 端口同样接受 IPv4。
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", 50123)).expect("connect port1");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream
+            .write_all(b"OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n")
+            .unwrap();
+        let n = stream.read(&mut buf).expect("read options");
+        let response = String::from_utf8_lossy(&buf[..n]);
+        assert!(response.starts_with("RTSP/1.0 200"), "unexpected options response: {response}");
     }
 
     #[test]
