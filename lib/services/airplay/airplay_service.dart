@@ -83,6 +83,7 @@ final class AirplayService {
         return;
       }
       await _multicast.acquire();
+      var protocolLogPath = '';
       try {
         await _ensureServer();
         final prefs = await SharedPreferences.getInstance();
@@ -93,10 +94,12 @@ final class AirplayService {
         }
         final support = await getApplicationSupportDirectory();
         final temp = await getTemporaryDirectory();
+        final artworkDir = p.join(temp.path, 'zerk_play_airplay');
+        protocolLogPath = p.join(artworkDir, 'airplay_protocol.log');
         final config = jsonEncode({
           'name': resolved,
           'device_id': deviceId,
-          'artwork_dir': p.join(temp.path, 'zerk_play_airplay'),
+          'artwork_dir': artworkDir,
           'identity_path': p.join(support.path, 'airplay_identity'),
           'port1': 5000,
           'port2': 7000,
@@ -119,7 +122,7 @@ final class AirplayService {
       _runningName = resolved;
       status.value = AirplayStatus(running: true, name: resolved);
       _poll = Timer.periodic(const Duration(milliseconds: 50), (_) => _drainEvents());
-      _log('设备「$resolved」已上线（AirPlay 1 + AirPlay 2）');
+      _log('设备「$resolved」已上线（AirPlay 1 + AirPlay 2），协议日志：$protocolLogPath');
     } finally {
       _applying = false;
     }
@@ -221,6 +224,9 @@ final class AirplayService {
         _endSession();
       case 'volume':
         break;
+      case 'log':
+        final message = jsonText(e['message']);
+        if (message.isNotEmpty) _log('协议：$message');
       case 'error':
         final message = jsonText(e['message']);
         _log('错误：${message.isEmpty ? e : message}');

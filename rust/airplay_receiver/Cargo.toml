@@ -17,6 +17,7 @@ openairplay2 = "0.5"
 mdns-sd = "0.23"
 serde_json = "1"
 sha2 = "0.10"
+log = { version = "0.4", features = ["std"] }
 if-addrs = { path = "../../third_party/if_addrs" }
 tokio = { version = "1", features = ["rt-multi-thread", "rt", "net", "sync", "time", "io-util"] }
 

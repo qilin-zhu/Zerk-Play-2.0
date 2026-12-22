@@ -26,6 +26,7 @@ use audio::{AudioOutput, Sink1, Sink2};
 use mdns_sd::{ServiceDaemon, ServiceInfo};
 use openairplay1::{Event as Event1, Receiver as Receiver1};
 use openairplay2::{Event as Event2, Receiver as Receiver2};
+use log::{Level, LevelFilter, Log, Metadata, Record};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -33,10 +34,80 @@ use std::ffi::{CStr, CString};
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::os::raw::c_char;
 use std::path::{Path, PathBuf};
+use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+static LOG_FILE: OnceLock<Mutex<Option<std::fs::File>>> = OnceLock::new();
+static LOG_START: OnceLock<Instant> = OnceLock::new();
+
+struct ProtocolLogger;
+
+impl Log for ProtocolLogger {
+    fn enabled(&self, metadata: &Metadata) -> bool {
+        metadata.level() <= Level::Debug
+    }
+
+    fn log(&self, record: &Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        if !record.target().starts_with("openairplay")
+            && !record.target().starts_with("zerk_airplay")
+        {
+            return;
+        }
+        let elapsed = LOG_START.get_or_init(Instant::now).elapsed().as_millis();
+        let line = format!(
+            "{elapsed:8}ms {:<5} {}: {}\n",
+            record.level(),
+            record.target(),
+            record.args()
+        );
+        if let Some(lock) = LOG_FILE.get() {
+            if let Ok(mut guard) = lock.lock() {
+                if let Some(file) = guard.as_mut() {
+                    let _ = file.write_all(line.as_bytes());
+                    let _ = file.flush();
+                }
+            }
+        }
+        // 配对 / 会话失败一般由上游以 warn/error 记录，转发到 Dart 应用日志，
+        // 这样用户导出的应用日志里也能看到原因（debug 只写协议日志文件）。
+        if record.level() <= Level::Warn {
+            enqueue_json(json!({
+                "event": "log",
+                "message": format!("{}: {}", record.target(), record.args()),
+            }));
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+fn init_logging(dir: &Path) {
+    let path = dir.join("airplay_protocol.log");
+    if let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&path)
+    {
+        let lock = LOG_FILE.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = lock.lock() {
+            *guard = Some(file);
+        }
+    }
+    static LOGGER_INIT: std::sync::Once = std::sync::Once::new();
+    LOGGER_INIT.call_once(|| {
+        let _ = log::set_boxed_logger(Box::new(ProtocolLogger));
+        log::set_max_level(LevelFilter::Debug);
+    });
+    let _ = LOG_START.get_or_init(Instant::now);
+    log::info!("logging initialized: {}", path.display());
+}
 
 struct ActiveReceivers {
     runtime: Option<tokio::runtime::Runtime>,
@@ -103,6 +174,9 @@ fn to_c_string(message: impl Into<String>) -> *mut c_char {
 }
 
 fn stop_active() {
+    if slot().lock().map(|guard| guard.is_some()).unwrap_or(false) {
+        log::info!("stopping airplay receiver");
+    }
     clear_events();
     let previous = lock_slot().take();
     if let Some(mut active) = previous {
@@ -511,6 +585,14 @@ pub extern "C" fn zerk_airplay_start(config_json: *const c_char) -> *mut c_char 
         let mac = derive_mac(&config.device_id);
         std::fs::create_dir_all(&config.artwork_dir)
             .map_err(|error| format!("创建封面缓存目录失败：{error}"))?;
+        init_logging(&config.artwork_dir);
+        log::info!(
+            "starting airplay receiver name={:?} ip={ip} mac={} ports={}/{}",
+            config.name,
+            mac_hex(mac),
+            config.port1,
+            config.port2
+        );
 
         let mdns = ServiceDaemon::new().map_err(|error| format!("启动 mDNS 服务失败：{error}"))?;
         let host = format!("{}.local.", host_label(&config.name, mac));
