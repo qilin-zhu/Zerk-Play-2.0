@@ -88,9 +88,14 @@ void main() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
   });
 
-  testWidgets('AirPlay 数据源：会话映射到曲目/进度与能力开关；AirPlay 发送端主导所以不能 seek/切歌/调音量', (tester) async {
+  testWidgets('AirPlay 2 数据源：会话映射到曲目/进度与能力开关；暂停/切歌走反向控制，不能 seek/调音量', (tester) async {
     final service = AirplayService();
     addTearDown(service.dispose);
+    final sent = <String>[];
+    service.commandOverride = (command) {
+      sent.add(command);
+      return true;
+    };
     final source = AirplayStageSource(service: service);
     addTearDown(source.dispose);
 
@@ -119,7 +124,8 @@ void main() {
     expect(source.paused, isFalse);
     expect(source.loading, isFalse);
     expect(source.canSeek, isFalse);
-    expect(source.hasPrev || source.hasNext, isFalse);
+    expect(source.hasPrev, isTrue);
+    expect(source.hasNext, isTrue);
     expect(source.canRestart, isFalse);
     expect(source.canFavorite, isFalse);
     expect(source.canRepeat, isFalse);
@@ -130,9 +136,37 @@ void main() {
     expect(source.paused, isTrue);
     expect(source.position, const Duration(milliseconds: 20000));
 
+    // 播放页按钮 → MediaRemote 反向控制命令（由发送端 iPad 执行）。
+    source.togglePlay();
+    source.previous();
+    source.next();
+    expect(sent, ['toggle', 'previous', 'next']);
+
+    // AirPlay 1 会话没有反向控制，不显示上/下一首也不发命令。
+    sent.clear();
+    service.session.value = service.session.value!.copyWith(protocol: 'airplay1');
+    expect(source.hasPrev, isFalse);
+    expect(source.hasNext, isFalse);
+    source.togglePlay();
+    expect(sent, isEmpty);
+
     service.session.value = null;
     expect(source.track, isNull);
     expect(source.loading, isTrue);
+  });
+
+  test('退出投屏：exitSession 发送 exit（暂停并断开连接）', () {
+    final service = AirplayService();
+    addTearDown(service.dispose);
+    final sent = <String>[];
+    service.commandOverride = (command) {
+      sent.add(command);
+      return true;
+    };
+    service.handleEvent({'event': 'session_started', 'protocol': 'airplay2'});
+    service.handleEvent({'event': 'metadata', 'title': '晴天', 'artist': '周杰伦', 'album': '叶惠美'});
+    service.exitSession();
+    expect(sent, ['exit']);
   });
 
   testWidgets('AirPlay 投屏复用探索版播放页：经典版式 + 元数据匹配飞牛歌词，没有封面时用飞牛匹配封面（带 Cookie 头）', (tester) async {
@@ -175,11 +209,11 @@ void main() {
     expect(track.coverUrl, contains('/api/v1/static/cover'));
     expect(track.coverHeaders?['Cookie'], 'music-token=tok789');
 
-    // AirPlay 没有收藏 / 重播 / 上下一首 / 音量 / 队列：经典布局里这些钮不渲染。
+    // AirPlay 2 有反向控制：上一首/下一首按钮渲染；收藏 / 重播 / 音量 / 队列没有。
     expect(find.byIcon(Icons.favorite_border_rounded), findsNothing);
     expect(find.byIcon(Icons.replay_rounded), findsNothing);
-    expect(find.byIcon(Icons.skip_previous_rounded), findsNothing);
-    expect(find.byIcon(Icons.skip_next_rounded), findsNothing);
+    expect(find.byIcon(Icons.skip_previous_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.skip_next_rounded), findsOneWidget);
     expect(find.byIcon(Icons.volume_up_rounded), findsNothing);
 
     // 切到动态效果：粒子舞台 + 流光歌词 + 悬浮条，封面用匹配到的飞牛封面。

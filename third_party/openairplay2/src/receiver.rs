@@ -257,6 +257,7 @@ impl Receiver {
             identity: self.identity,
             sink_factory,
             events,
+            remote: crate::RemoteControl::new(),
         });
         serve(listener, context).await
     }

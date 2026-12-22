@@ -53,6 +53,7 @@ mod pairing;
 mod player;
 mod realtime;
 mod receiver;
+mod remote;
 mod session;
 mod sink;
 
@@ -72,6 +73,10 @@ pub use events::{Event, EventSender};
 pub use identity::Identity;
 pub use info::txt_records;
 pub use receiver::{Receiver, ReceiverBuilder};
+pub use remote::{
+    RemoteControl, COMMAND_NEXT_TRACK, COMMAND_PAUSE, COMMAND_PLAY, COMMAND_PREVIOUS_TRACK,
+    COMMAND_STOP, COMMAND_TOGGLE_PLAY_PAUSE,
+};
 pub use sink::{AudioSink, SinkFactory};
 
 /// Receiver-wide configuration, resolved by [`ReceiverBuilder::build`].

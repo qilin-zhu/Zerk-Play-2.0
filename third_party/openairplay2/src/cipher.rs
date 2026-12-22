@@ -20,6 +20,13 @@ const CONTROL_SALT: &[u8] = b"Control-Salt";
 const CONTROL_WRITE_INFO: &[u8] = b"Control-Write-Encryption-Key";
 const CONTROL_READ_INFO: &[u8] = b"Control-Read-Encryption-Key";
 
+// 事件通道（sender 连到 receiver `eventPort` 的反向 TCP 通道）用独立的一组
+// 子密钥；命名方向与控制通道相反（shairport-sync `pair_homekit.c`：
+// `Events-Write` 是 receiver → sender，`Events-Read` 是 sender → receiver）。
+const EVENTS_SALT: &[u8] = b"Events-Salt";
+const EVENTS_WRITE_INFO: &[u8] = b"Events-Write-Encryption-Key";
+const EVENTS_READ_INFO: &[u8] = b"Events-Read-Encryption-Key";
+
 /// Derive a 32-byte key with HKDF-SHA512.
 fn derive_key(shared_secret: &[u8], salt: &[u8], info: &[u8]) -> [u8; 32] {
     let hk = Hkdf::<Sha512>::new(Some(salt), shared_secret);
@@ -84,11 +91,51 @@ impl Encryptor {
     }
 }
 
-/// The sender's (peer's) cipher halves — read/write keys swapped relative to
+/// The outbound (encrypting) half of the event channel, plus its inbound half.
+///
+/// The sender opens a second TCP connection to the receiver's `eventPort`
+/// after pairing; the receiver writes encrypted RTSP messages (e.g. remote
+/// control `POST /command`) back to it. Framing is the same HomeKit block
+/// format as the control channel, with per-direction counters starting at 0.
+/// Note the reversed key naming: the receiver encrypts with `Events-Write`.
+pub fn event_channel(shared_secret: &[u8]) -> (Encryptor, Decryptor) {
+    let encrypt_key = derive_key(shared_secret, EVENTS_SALT, EVENTS_WRITE_INFO);
+    let decrypt_key = derive_key(shared_secret, EVENTS_SALT, EVENTS_READ_INFO);
+    (
+        Encryptor {
+            cipher: ChaCha20Poly1305::new(Key::from_slice(&encrypt_key)),
+            counter: 0,
+        },
+        Decryptor {
+            cipher: ChaCha20Poly1305::new(Key::from_slice(&decrypt_key)),
+            counter: 0,
+        },
+    )
+}
+
+/// The sender's (peer's) cipher halves of the control channel — read/write keys swapped relative to
 /// [`control_channel`]. For tests and the synthetic sender.
 pub fn sender_control_channel(shared_secret: &[u8]) -> (Encryptor, Decryptor) {
     let encrypt_key = derive_key(shared_secret, CONTROL_SALT, CONTROL_WRITE_INFO);
     let decrypt_key = derive_key(shared_secret, CONTROL_SALT, CONTROL_READ_INFO);
+    (
+        Encryptor {
+            cipher: ChaCha20Poly1305::new(Key::from_slice(&encrypt_key)),
+            counter: 0,
+        },
+        Decryptor {
+            cipher: ChaCha20Poly1305::new(Key::from_slice(&decrypt_key)),
+            counter: 0,
+        },
+    )
+}
+
+/// The sender's (peer's) half of the event channel: encrypts with
+/// `Events-Read` (sender → receiver) and decrypts the receiver's
+/// `Events-Write` blocks. For tests and a synthetic sender.
+pub fn sender_event_channel(shared_secret: &[u8]) -> (Encryptor, Decryptor) {
+    let encrypt_key = derive_key(shared_secret, EVENTS_SALT, EVENTS_READ_INFO);
+    let decrypt_key = derive_key(shared_secret, EVENTS_SALT, EVENTS_WRITE_INFO);
     (
         Encryptor {
             cipher: ChaCha20Poly1305::new(Key::from_slice(&encrypt_key)),
@@ -182,6 +229,31 @@ mod tests {
         let (plain, used) = server_dec.decrypt_available(&framed).unwrap();
         assert_eq!(used, framed.len());
         assert_eq!(plain, big);
+    }
+
+    #[test]
+    fn event_channel_encrypts_with_events_write_key() {
+        let secret = [0x44u8; 64];
+        let (mut server_enc, _server_dec) = event_channel(&secret);
+        let msg = b"POST /command RTSP/1.0\r\n\r\n";
+        let framed = server_enc.encrypt(msg);
+        // Sender 侧用同名 Events-Write 子密钥解密 receiver 发来的块。
+        let mut sender_dec = Decryptor {
+            cipher: ChaCha20Poly1305::new(Key::from_slice(&derive_key(
+                &secret,
+                EVENTS_SALT,
+                EVENTS_WRITE_INFO,
+            ))),
+            counter: 0,
+        };
+        let (plain, used) = sender_dec.decrypt_available(&framed).unwrap();
+        assert_eq!(used, framed.len());
+        assert_eq!(plain, msg);
+        // Events 子密钥与控制通道子密钥彼此独立。
+        assert_ne!(
+            derive_key(&secret, EVENTS_SALT, EVENTS_WRITE_INFO),
+            derive_key(&secret, CONTROL_SALT, CONTROL_READ_INFO)
+        );
     }
 
     #[test]

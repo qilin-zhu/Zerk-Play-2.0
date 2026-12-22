@@ -2,8 +2,10 @@
 /// [MusicStageSource]，让 AirPlay 音频直接复用探索版播放页
 /// （[FnMusicPlayerPage]）的版式、动效与流光歌词。
 ///
-/// AirPlay 协议由发送端主导（暂停/跳转都在手机/电脑侧），这里只负责展示：
-/// 元数据匹配飞牛曲库歌词与封面，进度来自原生库的播放时钟。
+/// AirPlay 协议播放由发送端主导，这里负责展示并把播放页的暂停/播放、
+/// 上一首/下一首映射成 AirPlay 2 反向控制命令（MediaRemote，经原生事件
+/// 通道发给 iPad/iPhone）；元数据匹配飞牛曲库歌词与封面，进度来自原生库的
+/// 播放时钟。
 library;
 
 import 'dart:async';
@@ -165,11 +167,14 @@ final class AirplayStageSource extends ChangeNotifier implements MusicStageSourc
   @override
   bool get loading => _session == null;
 
-  @override
-  bool get hasPrev => false;
+  /// AirPlay 2 会话支持反向控制（AirPlay 1 仍只做接收展示）。
+  bool get _remoteCapable => _session?.protocol == 'airplay2';
 
   @override
-  bool get hasNext => false;
+  bool get hasPrev => _remoteCapable;
+
+  @override
+  bool get hasNext => _remoteCapable;
 
   /// AirPlay 是发送端主导：本端不能 seek。
   @override
@@ -203,7 +208,9 @@ final class AirplayStageSource extends ChangeNotifier implements MusicStageSourc
   bool get muted => false;
 
   @override
-  void togglePlay() {}
+  void togglePlay() {
+    if (_remoteCapable) service.sendRemoteCommand('toggle');
+  }
 
   @override
   void retry() {}
@@ -212,10 +219,14 @@ final class AirplayStageSource extends ChangeNotifier implements MusicStageSourc
   void seekTo(Duration target) {}
 
   @override
-  void previous() {}
+  void previous() {
+    if (_remoteCapable) service.sendRemoteCommand('previous');
+  }
 
   @override
-  void next() {}
+  void next() {
+    if (_remoteCapable) service.sendRemoteCommand('next');
+  }
 
   @override
   void restart() {}

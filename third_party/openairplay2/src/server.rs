@@ -35,6 +35,7 @@ use crate::http::{Request, Response};
 use crate::identity::Identity;
 use crate::info::info_plist;
 use crate::pairing::{Outcome, PairSetup};
+use crate::remote::RemoteControl;
 use crate::session::Session;
 use crate::sink::SinkFactory;
 use crate::Config;
@@ -51,6 +52,9 @@ pub struct Context {
     pub sink_factory: SinkFactory,
     /// Where sessions report their milestones to the host.
     pub events: EventSender,
+    /// Reverse-control handle: lets the host post MediaRemote commands
+    /// (pause/next/…) to the connected sender over its event channel.
+    pub remote: RemoteControl,
 }
 
 pub async fn serve(listener: TcpListener, context: Arc<Context>) -> io::Result<()> {
@@ -94,22 +98,36 @@ pub async fn handle_connection(
         context.sink_factory.clone(),
         context.events.clone(),
     );
+    session.set_remote_control(context.remote.clone());
+    // Receiver-initiated close (reverse-control "exit"): lets the app end the
+    // current AirPlay session without stopping the receiver itself.
+    let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel::<()>();
+    context.remote.register_cancel(cancel_tx);
 
     loop {
         // While still in the clear (discovery + pairing), bound how long a
         // request may take to arrive: an unpaired peer that stops sending is a
         // resource leak, not a paused session. Once encrypted, a session may
         // idle indefinitely between requests, so the timeout is lifted.
-        let next = if conn.is_encrypted() {
-            conn.read_request().await?
-        } else {
-            match tokio::time::timeout(HANDSHAKE_TIMEOUT, conn.read_request()).await {
-                Ok(result) => result?,
-                Err(_) => {
-                    debug!("[{peer}] handshake timed out");
-                    return Ok(());
+        let read = async {
+            if conn.is_encrypted() {
+                conn.read_request().await
+            } else {
+                match tokio::time::timeout(HANDSHAKE_TIMEOUT, conn.read_request()).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        debug!("[{peer}] handshake timed out");
+                        Err(io::Error::new(io::ErrorKind::TimedOut, "handshake timed out"))
+                    }
                 }
             }
+        };
+        let next = tokio::select! {
+            _ = &mut cancel_rx => {
+                debug!("[{peer}] closed at receiver request");
+                return Ok(());
+            }
+            result = read => result?,
         };
         let Some(request) = next else {
             break;
@@ -136,6 +154,7 @@ pub async fn handle_connection(
             if let Some(secret) = secret {
                 let (enc, dec) = control_channel(&secret);
                 conn.enable_encryption(enc, dec);
+                session.set_event_secret(&secret);
             }
             continue;
         }
@@ -207,9 +226,16 @@ async fn dispatch_session(session: &mut Session, request: &Request) -> Option<Re
             session.set_parameter(request.headers.get("Content-Type"), &request.body);
             Some(Response::ok(proto))
         }
-        // Transport control: play/pause rate and the RTP anchor.
-        "SETRATEANCHORTIME" => {
+        // Transport control: play/pause rate and the RTP anchor. AirPlay 2
+        // senders (iPad) use `SETRATEANCHORTI`; older traces call it
+        // `SETRATEANCHORTIME` — accept both spellings.
+        "SETRATEANCHORTIME" | "SETRATEANCHORTI" => {
             session.set_rate_anchor(&request.body);
+            Some(Response::ok(proto))
+        }
+        // Sender's MediaRemote pushes (supported commands, playback state).
+        "POST" if request.target == "/command" => {
+            session.handle_command(&request.body);
             Some(Response::ok(proto))
         }
         // Seek/skip: drop buffered audio.

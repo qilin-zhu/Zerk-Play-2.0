@@ -12,16 +12,18 @@ use std::time::Duration;
 
 use log::{debug, warn};
 use plist::{Dictionary, Value};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::task::JoinHandle;
 
 use crate::buffered::{packet_seq, split_blocks, AudioDecryptor};
+use crate::cipher::event_channel as event_cipher;
 use crate::decode::AacDecoder;
 use crate::dmap;
 use crate::events::{Event, EventSender};
 use crate::player::{frames_to_duration, Player, PlayerSender, Position, Track, TrackAnchor};
 use crate::realtime::{realtime_audio, AlacFrameDecoder, RealtimeDecryptor};
+use crate::remote::RemoteControl;
 use crate::sink::{AudioSink, SinkFactory};
 
 /// Stream type constants from the SETUP `streams` array.
@@ -70,6 +72,11 @@ pub struct Session {
     /// `progress:` line. Shared with the playback thread, which turns it into
     /// a position that follows the audio.
     track: TrackAnchor,
+    /// Reverse control: posts MediaRemote commands (pause/next/…) back to the
+    /// sender on its encrypted event channel.
+    remote: RemoteControl,
+    /// Pairing shared secret, for the event channel's Events cipher.
+    event_secret: Option<Vec<u8>>,
 }
 
 impl Session {
@@ -96,7 +103,21 @@ impl Session {
             player_control: None,
             flush_until_seq: Arc::new(AtomicU64::new(0)),
             track: TrackAnchor::default(),
+            remote: RemoteControl::new(),
+            event_secret: None,
         }
+    }
+
+    /// Share the host's reverse-control handle so commands posted by the app
+    /// can reach the sender's event channel.
+    pub fn set_remote_control(&mut self, remote: RemoteControl) {
+        self.remote = remote;
+    }
+
+    /// Remember the pairing shared secret (called once pair-setup completes),
+    /// used to derive the event channel's Events cipher keys.
+    pub fn set_event_secret(&mut self, secret: &[u8]) {
+        self.event_secret = Some(secret.to_vec());
     }
 
     /// Report a session milestone; a host that dropped its receiver is fine.
@@ -128,11 +149,19 @@ impl Session {
             .and_then(|v| v.as_string())
             .unwrap_or("(none)");
         debug!("SETUP phase 1: timingProtocol={timing}");
+        if let Some(gid) = dict.get("groupUUID").and_then(|v| v.as_string()) {
+            debug!("SETUP phase 1: groupUUID={gid}");
+            self.remote.set_group_uuid(gid.to_string());
+        }
 
         let listener = TcpListener::bind(SocketAddr::new(self.local_ip, 0)).await?;
         let event_port = listener.local_addr()?.port();
         debug!("SETUP phase 1: event port {event_port}");
-        self.tasks.push(tokio::spawn(event_channel(listener)));
+        self.tasks.push(tokio::spawn(event_channel(
+            listener,
+            self.remote.clone(),
+            self.event_secret.clone(),
+        )));
 
         let self_ip = self.local_ip.to_string();
         let mut peer_info = Dictionary::new();
@@ -544,6 +573,40 @@ impl Session {
         debug!("ack {method}");
     }
 
+    /// Handle a `POST /command` plist pushed by the sender. We only need
+    /// MediaRemote playback state updates (`updateMRPlaybackState`) to keep
+    /// the local play/pause state in sync (e.g. after reverse-control pause);
+    /// other types (`updateMRSupportedCommands` etc.) are logged and ignored.
+    pub fn handle_command(&mut self, body: &[u8]) {
+        let Ok(value) = Value::from_reader(io::Cursor::new(body)) else {
+            debug!("POST /command: unreadable plist ({} bytes)", body.len());
+            return;
+        };
+        let Some(dict) = value.as_dictionary() else {
+            return;
+        };
+        let kind = dict.get("type").and_then(|v| v.as_string()).unwrap_or("");
+        match kind {
+            "updateMRPlaybackState" => {
+                let state = dict
+                    .get("params")
+                    .and_then(|v| v.as_dictionary())
+                    .and_then(|p| p.get("mrPlaybackState"))
+                    .and_then(int_field);
+                if let Some(state) = state {
+                    // MediaRemote: 1 playing, 2 paused, 3 stopped, 4 interrupted.
+                    let paused = matches!(state, 2 | 3 | 4);
+                    debug!("POST /command updateMRPlaybackState {state} (paused={paused})");
+                    if let Some(ctrl) = &self.player_control {
+                        ctrl.set_paused(paused);
+                    }
+                    self.send_event(Event::Paused(paused));
+                }
+            }
+            other => debug!("POST /command type={other:?} ({} bytes)", body.len()),
+        }
+    }
+
     /// Handle `TEARDOWN`: the sender is done with the stream.
     pub fn teardown(&mut self) {
         debug!("ack TEARDOWN");
@@ -576,21 +639,49 @@ fn encode_plist(dict: &Dictionary) -> io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// Accept the sender's event channel and drain it (we don't emit events for
-/// basic playback). Keeps the AirPlay session healthy.
-async fn event_channel(listener: TcpListener) {
-    let Ok((mut stream, peer)) = listener.accept().await else {
+/// Accept the sender's event channel. It is bidirectional and encrypted with
+/// the Events cipher: the sender opens it after pairing and the receiver uses
+/// it to post reverse-control `POST /command` messages (`sendMediaRemoteCommand`).
+/// Outgoing plists are queued by [`RemoteControl`] and written here as
+/// encrypted HomeKit blocks; incoming bytes (e.g. RTSP 200 replies) are read
+/// and discarded.
+async fn event_channel(listener: TcpListener, remote: RemoteControl, secret: Option<Vec<u8>>) {
+    let Ok((stream, peer)) = listener.accept().await else {
         return;
     };
     debug!("event channel connected from {peer}");
+    let (mut reader, mut writer) = stream.into_split();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let id = remote.attach_event(tx);
+    let mut encryptor = secret
+        .as_deref()
+        .map(|secret| event_cipher(secret).0);
     let mut buf = [0u8; 4096];
-    use tokio::io::AsyncReadExt;
-    while let Ok(n) = stream.read(&mut buf).await {
-        if n == 0 {
-            break;
+    loop {
+        tokio::select! {
+            message = rx.recv() => {
+                let Some(plain) = message else { break };
+                let framed = match &mut encryptor {
+                    Some(enc) => enc.encrypt(&plain),
+                    None => plain,
+                };
+                if writer.write_all(&framed).await.is_err() {
+                    break;
+                }
+                let _ = writer.flush().await;
+                debug!("event channel: sent {} bytes", framed.len());
+            }
+            read = reader.read(&mut buf) => match read {
+                Ok(0) => break,
+                Ok(n) => debug!("event: {n} bytes"),
+                Err(error) => {
+                    debug!("event channel read error: {error}");
+                    break;
+                }
+            },
         }
-        debug!("event: {n} bytes");
     }
+    remote.detach_event(id);
 }
 
 /// Receive and log packets on a realtime/control UDP socket.
@@ -892,6 +983,117 @@ mod tests {
         );
         drop(session);
         assert_eq!(events.try_recv(), Ok(Event::SessionEnded));
+    }
+
+    #[tokio::test]
+    async fn phase1_event_channel_receives_encrypted_remote_commands() {
+        use crate::cipher::sender_event_channel;
+        use tokio::io::AsyncReadExt;
+
+        let (mut session, _events) = session();
+        let remote = RemoteControl::new();
+        session.set_remote_control(remote.clone());
+        let secret = [0x5au8; 64];
+        session.set_event_secret(&secret);
+
+        // Phase 1 SETUP：返回 eventPort，并记住 groupUUID（命令目标设备）。
+        let mut dict = Dictionary::new();
+        dict.insert("groupUUID".into(), Value::String("11111111-2222-3333-4444-555555555555".into()));
+        let body = encode_plist(&dict).unwrap();
+        let response = session.handle_setup(&body).await.unwrap();
+        let value = Value::from_reader(io::Cursor::new(response)).unwrap();
+        let event_port = value
+            .as_dictionary()
+            .unwrap()
+            .get("eventPort")
+            .unwrap()
+            .as_unsigned_integer()
+            .unwrap() as u16;
+
+        // sender 连接 eventPort（加密事件通道）。
+        let mut stream = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, event_port))
+            .await
+            .unwrap();
+        let (_, mut sender_dec) = sender_event_channel(&secret);
+        // 等 event_channel 任务接受连接并登记写入队列。
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !remote.is_event_connected() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(remote.is_event_connected(), "event channel not attached");
+
+        assert!(remote.send_media_remote_command(crate::remote::COMMAND_NEXT_TRACK));
+        let mut raw = Vec::new();
+        let mut plain = Vec::new();
+        let mut buf = [0u8; 1024];
+        while plain.windows(4).position(|w| w == b"\r\n\r\n").is_none() {
+            let n = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf))
+                .await
+                .expect("event channel command timeout")
+                .unwrap();
+            assert!(n > 0, "event channel closed");
+            raw.extend_from_slice(&buf[..n]);
+            let (data, used) = sender_dec.decrypt_available(&raw).unwrap();
+            raw.drain(..used);
+            plain.extend_from_slice(&data);
+        }
+        let split = plain.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&plain[..split]);
+        assert!(head.starts_with("POST /command RTSP/1.0"), "head: {head}");
+        let length: usize = head
+            .lines()
+            .find_map(|l| l.strip_prefix("Content-Length: "))
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap();
+        while plain.len() < split + 4 + length {
+            let n = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf))
+                .await
+                .expect("event channel body timeout")
+                .unwrap();
+            assert!(n > 0);
+            raw.extend_from_slice(&buf[..n]);
+            let (data, used) = sender_dec.decrypt_available(&raw).unwrap();
+            raw.drain(..used);
+            plain.extend_from_slice(&data);
+        }
+        let command =
+            Value::from_reader(io::Cursor::new(&plain[split + 4..split + 4 + length])).unwrap();
+        let command = command.as_dictionary().unwrap();
+        assert_eq!(
+            command.get("type").unwrap().as_string(),
+            Some("sendMediaRemoteCommand")
+        );
+        assert_eq!(
+            command.get("modernMediaRemoteCommand").unwrap().as_string(),
+            Some("4")
+        );
+
+        drop(stream);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while remote.is_event_connected() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(!remote.is_event_connected(), "event channel still attached after disconnect");
+    }
+
+    #[tokio::test]
+    async fn command_playback_state_updates_paused_events() {
+        let (mut session, mut events) = session();
+        let mut params = Dictionary::new();
+        params.insert("mrPlaybackState".into(), Value::Integer(2u64.into()));
+        let mut dict = Dictionary::new();
+        dict.insert("type".into(), Value::String("updateMRPlaybackState".into()));
+        dict.insert("params".into(), Value::Dictionary(params));
+        let body = encode_plist(&dict).unwrap();
+        session.handle_command(&body);
+        assert_eq!(events.try_recv(), Ok(Event::Paused(true)));
+
+        // Unknown command types are ignored safely.
+        let mut dict = Dictionary::new();
+        dict.insert("type".into(), Value::String("updateMRNowPlayingInfo".into()));
+        let body = encode_plist(&dict).unwrap();
+        session.handle_command(&body);
+        assert!(events.try_recv().is_err());
     }
 
     #[tokio::test]

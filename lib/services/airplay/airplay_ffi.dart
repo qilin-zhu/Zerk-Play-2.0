@@ -17,12 +17,15 @@ final class AirplayNative {
         _stop = lib.lookupFunction<Void Function(), void Function()>('zerk_airplay_stop'),
         _pollEvent = lib.lookupFunction<Pointer<Utf8> Function(), Pointer<Utf8> Function()>(
             'zerk_airplay_poll_event'),
+        _command = lib.lookupFunction<Int32 Function(Pointer<Utf8>), int Function(Pointer<Utf8>)>(
+            'zerk_airplay_command'),
         _freeString = lib.lookupFunction<Void Function(Pointer<Utf8>), void Function(Pointer<Utf8>)>(
             'zerk_airplay_free_string');
 
   final Pointer<Utf8> Function(Pointer<Utf8>) _start;
   final void Function() _stop;
   final Pointer<Utf8> Function() _pollEvent;
+  final int Function(Pointer<Utf8>) _command;
   final void Function(Pointer<Utf8>) _freeString;
 
   static AirplayNative? _instance;
@@ -73,6 +76,15 @@ final class AirplayNative {
     } finally {
       _freeString(pointer);
     }
+  }
+
+  /// 向当前 AirPlay 2 发送端反控（play / pause / toggle / next / previous /
+  /// exit）。返回是否已成功排队发送（无会话或命令无效为 false）。
+  bool command(String name) {
+    return using((arena) {
+      final input = name.toNativeUtf8(allocator: arena);
+      return _command(input) == 0;
+    });
   }
 
   void stop() => _stop();

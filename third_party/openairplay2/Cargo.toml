@@ -22,7 +22,7 @@ plist = "1"
 rand = "0.8"
 sha2 = "0.10"
 symphonia = { version = "0.5", features = ["aac"], default-features = false }
-tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time"] }
+tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
 uuid = { version = "1", features = ["v4"] }
 zbus = { version = "5", features = ["tokio"], default-features = false }
 

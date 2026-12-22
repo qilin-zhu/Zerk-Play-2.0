@@ -3,8 +3,9 @@
 ///
 /// 与 [MiplayService] 同构：手机/电脑选这台设备投音频后，原生库收流、解码、
 /// 直接出声卡并把歌名/封面/进度推上来；画面复用探索版音乐播放页
-/// （[FnMusicPlayerPage]），效果按历史播放样式恢复。AirPlay 协议是发送端
-/// 主导（暂停/跳转都在手机侧），这里只做展示，没有回推控制。
+/// （[FnMusicPlayerPage]），效果按历史播放样式恢复。AirPlay 2 会话支持反向
+/// 控制：播放页的暂停/播放、上一首/下一首与返回退出通过原生事件通道向
+/// 发送端（iPad/iPhone）发 MediaRemote 命令。
 library;
 
 import 'dart:async';
@@ -313,6 +314,22 @@ final class AirplayService {
   @visibleForTesting
   Future<void> ensureCoverServerForTest() => _ensureServer();
 
+  /// 供测试替换原生命令发送，验证界面按钮到反控命令的映射。
+  @visibleForTesting
+  bool Function(String command)? commandOverride;
+
+  /// 向当前 AirPlay 2 发送端发反控命令：`toggle` / `play` / `pause` /
+  /// `previous` / `next`，或 `exit`（先暂停再断开投屏）。返回是否已发送。
+  bool sendRemoteCommand(String command) {
+    final override = commandOverride;
+    if (override != null) return override(command);
+    final native = _native;
+    if (native == null || !running) return false;
+    final sent = native.command(command);
+    _log('反控命令 $command ${sent ? '已发送' : '未发送（无活动会话或发送端不支持）'}');
+    return sent;
+  }
+
   void _setSession(AirplaySession next) {
     _current = next;
     session.value = next;
@@ -370,9 +387,12 @@ final class AirplayService {
     }
   }
 
-  /// 用户按返回：只收起投屏页，接收器继续待机（发送端还在放）。
+  /// 用户按返回 / 退出投屏：向 iPad 发暂停命令并断开投屏连接，然后收起
+  /// 投屏页；接收器本身继续待机，等下一次投屏。
   void exitSession() {
-    if (_route == null && _current == null) return;
+    final hadSession = _current != null;
+    if (_route == null && !hadSession) return;
+    if (hadSession) sendRemoteCommand('exit');
     _pageDismissed = true;
     _popPage();
   }

@@ -21,6 +21,9 @@
 //!   - `zerk_airplay_poll_event()`：取一条事件 JSON，没有事件返回 NULL；返回的
 //!     字符串同样用 `zerk_airplay_free_string` 释放。
 //!   - `zerk_airplay_stop()`：停止两个接收器并撤回 mDNS 公告（幂等）。
+//!   - `zerk_airplay_command(name)`：向当前 AirPlay 2 发送端发反向控制命令
+//!     （`play` / `pause` / `toggle` / `stop` / `next` / `previous` / `exit`）。
+//!     返回 0 表示已排队发送；无会话或命令无效返回负数。
 //!
 //! 事件（JSON，`protocol` 区分 `airplay1` / `airplay2`）：
 //!   `ready`、`session_started`、`metadata`、`artwork`、`progress`、`paused`、
@@ -118,6 +121,10 @@ fn init_logging(dir: &Path) {
 struct ActiveReceivers {
     runtime: Option<tokio::runtime::Runtime>,
     mdns: Option<ServiceDaemon>,
+    /// AirPlay 2 反向控制句柄（发暂停/切歌/退出命令给发送端）。
+    remote: Option<openairplay2::RemoteControl>,
+    /// 用于异步延迟断开（「退出投屏」先发暂停再关连接）。
+    runtime_handle: Option<tokio::runtime::Handle>,
 }
 
 fn slot() -> &'static Mutex<Option<ActiveReceivers>> {
@@ -713,6 +720,7 @@ pub extern "C" fn zerk_airplay_start(config_json: *const c_char) -> *mut c_char 
 
         let mut ctx1: Option<Arc<openairplay1::server::Context>> = None;
         let mut ctx2: Option<Arc<openairplay2::server::Context>> = None;
+        let mut remote2: Option<openairplay2::RemoteControl> = None;
         let mut raop_instance = String::new();
         let mut raop_txt: Vec<String> = Vec::new();
         let mut airplay2_txt: Option<Vec<String>> = None;
@@ -766,11 +774,14 @@ pub extern "C" fn zerk_airplay_start(config_json: *const c_char) -> *mut c_char 
             });
             let factory: openairplay2::SinkFactory =
                 Arc::new(|rate, channels| Box::new(Sink2(AudioOutput::new(rate, channels))));
+            let remote = openairplay2::RemoteControl::new();
+            remote2 = Some(remote.clone());
             ctx2 = Some(Arc::new(openairplay2::server::Context {
                 config: receiver.config().clone(),
                 identity,
                 sink_factory: factory,
                 events: tx,
+                remote,
             }));
             listen_ports.push(config.port2);
         }
@@ -823,9 +834,12 @@ pub extern "C" fn zerk_airplay_start(config_json: *const c_char) -> *mut c_char 
             );
         }
 
+        let runtime_handle = runtime.handle().clone();
         *lock_slot() = Some(ActiveReceivers {
             runtime: Some(runtime),
             mdns: Some(mdns),
+            remote: remote2,
+            runtime_handle: Some(runtime_handle),
         });
         enqueue_json(json!({
             "event": "ready",
@@ -852,6 +866,79 @@ pub extern "C" fn zerk_airplay_start(config_json: *const c_char) -> *mut c_char 
 #[no_mangle]
 pub extern "C" fn zerk_airplay_stop() {
     stop_active();
+}
+
+/// 把界面上的反控命令名映射成 MediaRemote 命令编号。
+fn parse_remote_command(name: &str) -> Option<u32> {
+    match name {
+        "play" | "0" => Some(openairplay2::COMMAND_PLAY),
+        "pause" | "1" => Some(openairplay2::COMMAND_PAUSE),
+        "toggle" | "toggleplaypause" | "playpause" | "2" => {
+            Some(openairplay2::COMMAND_TOGGLE_PLAY_PAUSE)
+        }
+        "stop" | "3" => Some(openairplay2::COMMAND_STOP),
+        "next" | "nextitem" | "nexttrack" | "4" => Some(openairplay2::COMMAND_NEXT_TRACK),
+        "previous" | "prev" | "previtem" | "previoustrack" | "5" => {
+            Some(openairplay2::COMMAND_PREVIOUS_TRACK)
+        }
+        _ => None,
+    }
+}
+
+/// 向当前 AirPlay 2 发送端（iPad / iPhone）发反向控制命令。
+///
+/// 通过 sender 的加密事件通道发送 MediaRemote `sendMediaRemoteCommand`：
+/// `play` / `pause` / `toggle` / `stop` / `next` / `previous`。
+/// `exit` / `disconnect` 表示「退出投屏」：先发暂停让 iPad 停止播放，稍后
+/// 断开当前 AirPlay 控制连接（发送端随之结束投屏，接收器继续待机）。
+/// 返回 0 表示命令已交给发送通道；`-1` 空指针、`-2` 非 UTF-8、`-3` 接收器
+/// 未运行（或未启用 AirPlay 2）、`-4` 未知命令、`-5` 当前没有可用的
+/// AirPlay 2 发送端事件通道。
+#[no_mangle]
+pub extern "C" fn zerk_airplay_command(command: *const c_char) -> i32 {
+    if command.is_null() {
+        return -1;
+    }
+    // SAFETY: 调用方保证传入以 NUL 结尾的 UTF-8 字符串。
+    let Ok(raw) = unsafe { CStr::from_ptr(command) }.to_str() else {
+        return -2;
+    };
+    let name = raw.trim().to_ascii_lowercase();
+    let (remote, handle) = {
+        let guard = lock_slot();
+        match guard.as_ref() {
+            Some(active) => (active.remote.clone(), active.runtime_handle.clone()),
+            None => (None, None),
+        }
+    };
+    let Some(remote) = remote else {
+        return -3;
+    };
+
+    if matches!(name.as_str(), "exit" | "disconnect" | "quit") {
+        // 先让 iPad 暂停（多数音乐 App 支持命令 1），等事件通道把加密包写出去
+        // 后再断开控制连接；否则包还没发完连接就没了。
+        let _ = remote.send_media_remote_command(openairplay2::COMMAND_PAUSE);
+        match handle {
+            Some(handle) => {
+                handle.spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    remote.disconnect_all();
+                });
+            }
+            None => remote.disconnect_all(),
+        }
+        return 0;
+    }
+
+    let Some(number) = parse_remote_command(&name) else {
+        return -4;
+    };
+    if remote.send_media_remote_command(number) {
+        0
+    } else {
+        -5
+    }
 }
 
 /// 取一条排队的事件 JSON。没有事件返回 NULL；非 NULL 必须用
@@ -1070,6 +1157,30 @@ mod tests {
         assert!(!looks_like_airplay2("ANNOUNCE rtsp://192.168.1.2/1 RTSP/1.0"));
         assert!(!looks_like_airplay2("SETUP rtsp://192.168.1.2/1 RTSP/1.0"));
         assert!(!looks_like_airplay2(""));
+    }
+
+    #[test]
+    fn remote_command_names_map_to_mediaremote_numbers() {
+        assert_eq!(parse_remote_command("play"), Some(openairplay2::COMMAND_PLAY));
+        assert_eq!(parse_remote_command("pause"), Some(openairplay2::COMMAND_PAUSE));
+        assert_eq!(
+            parse_remote_command("toggle"),
+            Some(openairplay2::COMMAND_TOGGLE_PLAY_PAUSE)
+        );
+        assert_eq!(
+            parse_remote_command("next"),
+            Some(openairplay2::COMMAND_NEXT_TRACK)
+        );
+        assert_eq!(
+            parse_remote_command("previous"),
+            Some(openairplay2::COMMAND_PREVIOUS_TRACK)
+        );
+        assert_eq!(parse_remote_command("stop"), Some(openairplay2::COMMAND_STOP));
+        assert_eq!(parse_remote_command("unknown"), None);
+        // 没有启动接收器时，FFI 反控命令安全返回错误码而不是崩溃。
+        assert!(zerk_airplay_command(std::ptr::null()) < 0);
+        let name = CString::new("toggle").unwrap();
+        assert!(zerk_airplay_command(name.as_ptr()) < 0);
     }
 
     #[test]
