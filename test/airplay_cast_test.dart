@@ -193,6 +193,114 @@ void main() {
     api.close();
   });
 
+  test('iPad 歌词视图元数据：标题保持真实歌名，歌词行更新不重建会话', () {
+    // 真实 iPad 数据：minm=当前歌词行，asar=「歌名 — 歌手」，album 为空。
+    final meta = parseAirplayMetadata({
+      'title': "I know what you said",
+      'artist': 'To Be Happy — 欧阳娜娜',
+      'album': '',
+    });
+    expect(meta.title, 'To Be Happy');
+    expect(meta.artist, '欧阳娜娜');
+    expect(meta.album, '');
+    // 完整元数据保持不变。
+    final full = parseAirplayMetadata({
+      'title': 'To Be Happy',
+      'artist': '欧阳娜娜',
+      'album': 'NANA I',
+    });
+    expect(full.title, 'To Be Happy');
+    expect(full.artist, '欧阳娜娜');
+    expect(full.album, 'NANA I');
+
+    final service = AirplayService();
+    addTearDown(service.dispose);
+    service.handleEvent({'event': 'session_started', 'protocol': 'airplay2', 'peer': 'ipad'});
+    service.handleEvent({
+      'event': 'metadata',
+      'title': '作曲：欧阳娜娜 | Eben Wares',
+      'artist': 'To Be Happy — 欧阳娜娜',
+      'album': '',
+    });
+    expect(service.session.value!.title, 'To Be Happy');
+    expect(service.session.value!.artist, '欧阳娜娜');
+
+    var notifications = 0;
+    service.session.addListener(() => notifications++);
+    // 歌词行变化不触发刷新；完整元数据补充专辑只更新一次；之后的重复推送忽略。
+    service.handleEvent({
+      'event': 'metadata',
+      'title': "I know what you said",
+      'artist': 'To Be Happy — 欧阳娜娜',
+      'album': '',
+    });
+    expect(notifications, 0);
+    service.handleEvent({
+      'event': 'metadata',
+      'title': 'To Be Happy',
+      'artist': '欧阳娜娜',
+      'album': 'NANA I',
+    });
+    expect(notifications, 1);
+    expect(service.session.value!.title, 'To Be Happy');
+    expect(service.session.value!.artist, '欧阳娜娜');
+    expect(service.session.value!.album, 'NANA I');
+    service.handleEvent({
+      'event': 'metadata',
+      'title': "That we shouldn't talk",
+      'artist': 'To Be Happy — 欧阳娜娜',
+      'album': '',
+    });
+    service.handleEvent({
+      'event': 'metadata',
+      'title': 'To Be Happy',
+      'artist': '欧阳娜娜',
+      'album': 'NANA I',
+    });
+    expect(notifications, 1);
+  });
+
+  test('封面事件：image/none 与重复 JPEG 不改变封面地址，换图才更新', () async {
+    final service = AirplayService();
+    addTearDown(service.dispose);
+    await service.ensureCoverServerForTest();
+    service.handleEvent({'event': 'session_started', 'protocol': 'airplay2'});
+    service.handleEvent({
+      'event': 'metadata',
+      'title': 'To Be Happy',
+      'artist': '欧阳娜娜',
+      'album': 'NANA I',
+    });
+    service.handleEvent({
+      'event': 'artwork',
+      'content_type': 'image/jpeg',
+      'path': 'C:/tmp/airplay_cover',
+      'seq': 1,
+    });
+    final url1 = service.session.value!.artworkUrl;
+    expect(url1, contains('/cover?v=1'));
+
+    // iPad 交替发 image/none 与同一张 JPEG（同 seq），封面地址必须保持不变。
+    service.handleEvent({'event': 'artwork', 'content_type': 'image/none', 'path': '', 'seq': 1});
+    expect(service.session.value!.artworkUrl, url1);
+    service.handleEvent({
+      'event': 'artwork',
+      'content_type': 'image/jpeg',
+      'path': 'C:/tmp/airplay_cover',
+      'seq': 1,
+    });
+    expect(service.session.value!.artworkUrl, url1);
+
+    // 换封面（新 seq）才更新地址。
+    service.handleEvent({
+      'event': 'artwork',
+      'content_type': 'image/jpeg',
+      'path': 'C:/tmp/airplay_cover',
+      'seq': 2,
+    });
+    expect(service.session.value!.artworkUrl, contains('/cover?v=2'));
+  });
+
   testWidgets('AirPlay 空实现：缺原生组件时状态报错而不是崩溃', (tester) async {
     final service = AirplayService();
     addTearDown(service.dispose);

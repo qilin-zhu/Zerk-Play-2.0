@@ -513,17 +513,57 @@ static ARTWORK_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 把发送端推来的封面临时落盘，返回给 Dart 的本地封面服务去读；空数据或
 /// `image/none` 表示清除封面。
+/// 保存发送端推来的封面。iPad 每隔几百毫秒就会重发同一张封面并夹杂
+/// `image/none`：`image/none`/空数据不改变序号（由 Dart 侧忽略，保持上一张
+/// 封面），内容相同的 JPEG 也不重写文件、不递增序号，避免播放页反复重载。
 fn store_artwork(dir: &Path, content_type: &str, data: &[u8]) -> (String, u64) {
-    let seq = ARTWORK_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    let current = ARTWORK_SEQ.load(Ordering::Relaxed);
     if data.is_empty() || content_type.eq_ignore_ascii_case("image/none") {
-        return (String::new(), seq);
+        return (String::new(), current);
     }
     let _ = std::fs::create_dir_all(dir);
     let path = dir.join("airplay_cover");
+    let path_text = path.to_string_lossy().into_owned();
+    if let Ok(existing) = std::fs::read(&path) {
+        if existing == data {
+            return (path_text, current);
+        }
+    }
+    let seq = ARTWORK_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
     match std::fs::write(&path, data) {
-        Ok(()) => (path.to_string_lossy().into_owned(), seq),
+        Ok(()) => (path_text, seq),
         Err(_) => (String::new(), seq),
     }
+}
+
+/// 规范发送端元数据。iPad 在歌词视图下会把当前歌词行放在 `minm`（title），
+/// 把「歌名 — 歌手」放在 `asar`（artist）且 `asal`（album）为空；此时真实
+/// 歌名/歌手应从 `artist` 拆出，丢弃会不断变化的歌词行，否则标题每秒都在
+/// 变、匹配歌词和封面也会被反复重置。
+fn normalize_metadata(
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let album_empty = album.as_deref().is_none_or(|value| value.trim().is_empty());
+    if album_empty {
+        if let Some(raw_artist) = artist.as_deref() {
+            for sep in [" — ", " – "] {
+                if let Some((song, performer)) = raw_artist.split_once(sep) {
+                    let song = song.trim();
+                    let performer = performer.trim();
+                    if !song.is_empty() && !performer.is_empty() {
+                        return (
+                            Some(song.to_owned()),
+                            Some(performer.to_owned()),
+                            album,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    (title, artist, album)
 }
 
 fn json_str_value(value: Option<String>) -> String {
@@ -594,13 +634,16 @@ fn forward_event2(event: Event2, artwork_dir: &Path) {
             "protocol": "airplay2",
             "db": db,
         }),
-        Event2::Metadata { title, artist, album } => json!({
-            "event": "metadata",
-            "protocol": "airplay2",
-            "title": json_str_value(title),
-            "artist": json_str_value(artist),
-            "album": json_str_value(album),
-        }),
+        Event2::Metadata { title, artist, album } => {
+            let (title, artist, album) = normalize_metadata(title, artist, album);
+            json!({
+                "event": "metadata",
+                "protocol": "airplay2",
+                "title": json_str_value(title),
+                "artist": json_str_value(artist),
+                "album": json_str_value(album),
+            })
+        }
         Event2::Artwork { content_type, data } => {
             let (path, seq) = store_artwork(artwork_dir, &content_type, &data);
             json!({
@@ -883,15 +926,56 @@ mod tests {
     }
 
     #[test]
-    fn artwork_is_written_and_cleared() {
+    fn artwork_is_written_deduplicated_and_cleared() {
         let dir = std::env::temp_dir().join(format!("zerk-airplay-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         let (path, seq1) = store_artwork(&dir, "image/jpeg", &[1, 2, 3, 4]);
         assert!(!path.is_empty());
         assert_eq!(std::fs::read(&path).unwrap(), vec![1, 2, 3, 4]);
-        let (path2, seq2) = store_artwork(&dir, "image/none", &[]);
-        assert_eq!(path2, "");
+        // 同一张封面重复推送：不重写文件，序号不变（避免播放页反复重载闪烁）。
+        let (path_same, seq_same) = store_artwork(&dir, "image/jpeg", &[1, 2, 3, 4]);
+        assert_eq!(path_same, path);
+        assert_eq!(seq_same, seq1);
+        // image/none：路径为空但序号不前进（Dart 侧据此保持上一张封面）。
+        let (path_none, seq_none) = store_artwork(&dir, "image/none", &[]);
+        assert_eq!(path_none, "");
+        assert_eq!(seq_none, seq1);
+        // 换封面才会递增序号。
+        let (_, seq2) = store_artwork(&dir, "image/jpeg", &[9, 9, 9]);
         assert!(seq2 > seq1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lyrics_view_metadata_falls_back_to_artist_line() {
+        // 真实 iPad 歌词视图：minm=歌词行，asar=「歌名 — 歌手」，album 为空。
+        let (title, artist, album) = normalize_metadata(
+            Some("I won't know what to do".into()),
+            Some("To Be Happy — 欧阳娜娜".into()),
+            Some(String::new()),
+        );
+        assert_eq!(title.as_deref(), Some("To Be Happy"));
+        assert_eq!(artist.as_deref(), Some("欧阳娜娜"));
+        assert_eq!(album.as_deref(), Some(""));
+
+        // 完整元数据（含专辑）原样保留。
+        let (title, artist, album) = normalize_metadata(
+            Some("To Be Happy".into()),
+            Some("欧阳娜娜".into()),
+            Some("NANA I".into()),
+        );
+        assert_eq!(title.as_deref(), Some("To Be Happy"));
+        assert_eq!(artist.as_deref(), Some("欧阳娜娜"));
+        assert_eq!(album.as_deref(), Some("NANA I"));
+
+        // 没有分隔符时保持原样。
+        let (title, artist, _) = normalize_metadata(
+            Some("晴天".into()),
+            Some("周杰伦".into()),
+            Some(String::new()),
+        );
+        assert_eq!(title.as_deref(), Some("晴天"));
+        assert_eq!(artist.as_deref(), Some("周杰伦"));
     }
 
     #[test]

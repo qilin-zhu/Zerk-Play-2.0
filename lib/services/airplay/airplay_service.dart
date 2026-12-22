@@ -30,6 +30,33 @@ import '../fnmusic/fn_music_api.dart';
 import 'airplay_ffi.dart';
 import 'airplay_session.dart';
 
+/// 把一条 AirPlay `metadata` 事件规范成真正的歌名/歌手/专辑。
+///
+/// iPad 在歌词视图下会把当前歌词行放进 `minm`（title），把「歌名 — 歌手」
+/// 放进 `asar`（artist）且专辑为空。此时真实歌名/歌手从 artist 拆出并忽略
+/// 歌词行；其余情况原样返回。
+({String title, String artist, String album, bool lyric}) parseAirplayMetadata(Map<String, dynamic> event) {
+  var title = jsonText(event['title']);
+  var artist = jsonText(event['artist']);
+  final album = jsonText(event['album']);
+  var lyric = false;
+  if (album.isEmpty) {
+    for (final sep in const [' — ', ' – ']) {
+      final at = artist.indexOf(sep);
+      if (at <= 0) continue;
+      final song = artist.substring(0, at).trim();
+      final performer = artist.substring(at + sep.length).trim();
+      if (song.isNotEmpty && performer.isNotEmpty) {
+        title = song;
+        artist = performer;
+        lyric = true;
+        break;
+      }
+    }
+  }
+  return (title: title, artist: artist, album: album, lyric: lyric);
+}
+
 final class AirplayService {
   AirplayService({this.music});
 
@@ -234,19 +261,24 @@ final class AirplayService {
   }
 
   void _onMetadata(Map<String, dynamic> e) {
-    final title = jsonText(e['title']);
-    final artist = jsonText(e['artist']);
-    final album = jsonText(e['album']);
+    final meta = parseAirplayMetadata(e);
+    final title = meta.title;
+    final artist = meta.artist;
     final cur = _current ?? AirplaySession(protocol: _protocol);
+    // 歌词视图的元数据包不带专辑；沿用已拿到的专辑，避免专辑在「有/无」间
+    // 来回跳导致会话反复刷新。
+    final album = meta.lyric ? cur.album : meta.album;
+    // 发送端会反复推送相同元数据（甚至每秒数次），内容没变就不要重建会话，
+    // 否则播放页会被无意义地刷新。
+    if (cur.hasMedia && title == cur.title && artist == cur.artist && album == cur.album) {
+      return;
+    }
     final changed = cur.hasMedia && (title != cur.title || artist != cur.artist || album != cur.album);
-    if (changed) _artworkPath = '';
     final next = cur.copyWith(
       title: title,
       artist: artist,
       album: album,
-      artworkUrl: changed ? '' : cur.artworkUrl,
       positionMs: changed ? 0 : cur.positionMs,
-      durationMs: changed ? 0 : cur.durationMs,
     );
     _setSession(next);
     if (next.hasMedia && !next.paused) {
@@ -257,15 +289,29 @@ final class AirplayService {
 
   void _onArtwork(Map<String, dynamic> e) {
     final path = jsonText(e['path']);
+    // iPad 会交替推送 image/none（path 为空）与同一张 JPEG；忽略清空事件，
+    // 保持上一张封面，避免封面反复闪黑。
+    if (path.isEmpty) return;
     final type = jsonText(e['content_type']);
     final seq = jsonInt(e['seq']) ?? 0;
+    if (path == _artworkPath && seq == _artworkSeq) return;
     _artworkSeq = seq;
     _artworkPath = path;
     if (type.isNotEmpty && !type.toLowerCase().startsWith('image/none')) _artworkType = type;
     final cur = _current;
     if (cur == null) return;
-    _setSession(cur.copyWith(artworkUrl: _coverUrl()));
+    final url = _coverUrl();
+    if (url == cur.artworkUrl) return;
+    _setSession(cur.copyWith(artworkUrl: url));
   }
+
+  /// 供测试直接驱动事件处理（不启动原生库）。
+  @visibleForTesting
+  void handleEvent(Map<String, dynamic> event) => _onEvent(event);
+
+  /// 供测试启动本地封面转出服务。
+  @visibleForTesting
+  Future<void> ensureCoverServerForTest() => _ensureServer();
 
   void _setSession(AirplaySession next) {
     _current = next;
