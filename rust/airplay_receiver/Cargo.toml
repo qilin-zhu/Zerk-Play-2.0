@@ -21,6 +21,9 @@ log = { version = "0.4", features = ["std"] }
 if-addrs = { path = "../../third_party/if_addrs" }
 tokio = { version = "1", features = ["rt-multi-thread", "rt", "net", "sync", "time", "io-util"] }
 
+[dev-dependencies]
+plist = "1"
+
 [target.'cfg(target_os = "android")'.dependencies]
 oboe = "0.6.1"
 
