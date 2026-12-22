@@ -3,8 +3,14 @@
 //! 协议实现来自两个可嵌入的 Rust 库：
 //!   - `openairplay1`（0.3，MIT）：AirPlay 1 / RAOP，iPhone / Mac / iTunes 的
 //!     `_raop._tcp` 发现、RTSP 握手、ALAC 解码；
-//!   - `openairplay2`（0.5，MIT）：AirPlay 2，`_airplay._tcp` 发现、瞬时配对、
-//!     加密控制通道、AAC-LC 解码、暂停/继续/跳转。
+//!   - `openairplay2`（0.5，MIT，含本地补丁）：AirPlay 2，`_airplay._tcp` /
+//!     `_raop._tcp` 发现、瞬时配对、加密控制通道、实时 ALAC（type 96）与
+//!     buffered AAC-LC（type 103）解码、暂停/继续/跳转。
+//!
+//! 两个协议共用同一组监听端口（`port1` / `port2`），按连接首行请求分派：
+//! 真实 iPad 会连 `_raop._tcp` 公布的端口发 AirPlay 2 握手（`GET /info`、
+//! `POST /pair-setup` …），由 AirPlay 2 处理器应答；AirPlay 1 的
+//! `OPTIONS` / `ANNOUNCE` / `SETUP` 则交给 `openairplay1`。
 //!
 //! 两个库只负责「网络 → PCM + 事件」，声卡输出（[audio]）和 mDNS 公告
 //! （`mdns-sd`：Windows / Android 都没有 Avahi）由这里补上。
@@ -112,10 +118,6 @@ fn init_logging(dir: &Path) {
 struct ActiveReceivers {
     runtime: Option<tokio::runtime::Runtime>,
     mdns: Option<ServiceDaemon>,
-    /// Windows 上接收器先绑 `[::]:port`（默认 v6only 不接受 IPv4），占住 IPv6
-    /// 端口迫使它们回退到 `0.0.0.0:port`——iOS 设备走 IPv4 才连得上。
-    #[cfg(windows)]
-    _v6_guards: Vec<socket2::Socket>,
 }
 
 fn slot() -> &'static Mutex<Option<ActiveReceivers>> {
@@ -409,19 +411,80 @@ fn host_label(name: &str, mac: [u8; 6]) -> String {
     format!("{label}-{}", &mac_hex(mac)[6..].to_ascii_lowercase())
 }
 
-/// 提前以 v6only 方式占住 `[::]:port`，让上游接收器 `TcpListener::bind([::])`
-/// 失败后改绑 `0.0.0.0:port`。Windows 上 IPv6 通配套接字默认不接受 IPv4
-/// 映射连接（Linux/Android 默认双栈，不需要这一步）。
-#[cfg(windows)]
-fn hold_ipv6_port(port: u16) -> Option<socket2::Socket> {
-    let socket = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::STREAM, Some(socket2::Protocol::TCP)).ok()?;
-    if socket.set_only_v6(true).is_err() {
-        return None;
+/// 根据请求首行判断是 AirPlay 2（`/info`、`/pair-setup`、`/fp-setup`、
+/// HTTP/1.1 等）还是 AirPlay 1（RAOP：OPTIONS / ANNOUNCE / SETUP ...）。
+///
+/// 真实 iPad 通过 `_raop._tcp` 公布的端口（5000）发来的就是 AirPlay 2
+/// 握手请求；统一入口按首行分派到对应的上游处理器。
+fn looks_like_airplay2(first_line: &str) -> bool {
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let target = parts.next().unwrap_or("");
+    let protocol = parts.next().unwrap_or("");
+    if protocol.eq_ignore_ascii_case("HTTP/1.1") {
+        return true;
     }
-    let addr: std::net::SocketAddr = (std::net::Ipv6Addr::UNSPECIFIED, port).into();
-    socket.bind(&addr.into()).ok()?;
-    socket.listen(1).ok()?;
-    Some(socket)
+    matches!(
+        target,
+        "/info" | "/pair-setup" | "/pair-verify" | "/fp-setup" | "/feedback" | "/command" | "/audioMode"
+    ) || (method == "POST" && (target.starts_with("/pair-") || target.starts_with("/fp-")))
+}
+
+fn spawn_accept_loop(
+    runtime: &tokio::runtime::Runtime,
+    listener: tokio::net::TcpListener,
+    port: u16,
+    ctx1: Option<Arc<openairplay1::server::Context>>,
+    ctx2: Option<Arc<openairplay2::server::Context>>,
+    slot1: openairplay1::SessionSlot,
+) {
+    runtime.spawn(async move {
+        loop {
+            let (stream, peer) = match listener.accept().await {
+                Ok(value) => value,
+                Err(error) => {
+                    enqueue_error("airplay", &format!("AirPlay 端口 {port} 监听失败：{error}"));
+                    break;
+                }
+            };
+            let ctx1 = ctx1.clone();
+            let ctx2 = ctx2.clone();
+            let slot1 = slot1.clone();
+            tokio::spawn(async move {
+                let mut peek = [0u8; 1024];
+                let n = match tokio::time::timeout(
+                    Duration::from_secs(10),
+                    stream.peek(&mut peek),
+                )
+                .await
+                {
+                    Ok(Ok(n)) if n > 0 => n,
+                    _ => return,
+                };
+                let head = String::from_utf8_lossy(&peek[..n]);
+                let first_line = head.lines().next().unwrap_or("");
+                let result = if looks_like_airplay2(first_line) {
+                    match ctx2 {
+                        Some(ctx) => {
+                            openairplay2::server::handle_connection(stream, peer, ctx).await
+                        }
+                        None => return,
+                    }
+                } else {
+                    match ctx1 {
+                        Some(ctx) => {
+                            openairplay1::server::handle_connection(stream, peer, ctx, None, slot1)
+                                .await
+                        }
+                        None => return,
+                    }
+                };
+                if let Err(error) = result {
+                    log::debug!("airplay connection error: {error}");
+                }
+            });
+        }
+    });
 }
 
 fn register_service(
@@ -605,22 +668,14 @@ pub extern "C" fn zerk_airplay_start(config_json: *const c_char) -> *mut c_char 
             .build()
             .map_err(|error| format!("创建异步运行时失败：{error}"))?;
 
-        let mut started = false;
-        #[cfg(windows)]
-        let mut v6_guards: Vec<socket2::Socket> = Vec::new();
-        #[cfg(windows)]
-        {
-            if config.airplay1 {
-                if let Some(socket) = hold_ipv6_port(config.port1) {
-                    v6_guards.push(socket);
-                }
-            }
-            if config.airplay2 {
-                if let Some(socket) = hold_ipv6_port(config.port2) {
-                    v6_guards.push(socket);
-                }
-            }
-        }
+        let mut ctx1: Option<Arc<openairplay1::server::Context>> = None;
+        let mut ctx2: Option<Arc<openairplay2::server::Context>> = None;
+        let mut raop_instance = String::new();
+        let mut raop_txt: Vec<String> = Vec::new();
+        let mut airplay2_txt: Option<Vec<String>> = None;
+        let mut listen_ports: Vec<u16> = Vec::new();
+        let slot1 = openairplay1::SessionSlot::new();
+
         if config.airplay1 {
             let receiver = Receiver1::builder()
                 .name(config.name.clone())
@@ -629,16 +684,8 @@ pub extern "C" fn zerk_airplay_start(config_json: *const c_char) -> *mut c_char 
                 .advertise(false)
                 .build()
                 .map_err(|error| format!("构建 AirPlay 1 接收器失败：{error}"))?;
-            let service_name = receiver.config().service_name();
-            register_service(
-                &mdns,
-                "_raop._tcp.local.",
-                &service_name,
-                &host,
-                ip,
-                config.port1,
-                receiver.txt_records(),
-            )?;
+            raop_instance = receiver.config().service_name();
+            raop_txt = receiver.txt_records();
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Event1>();
             let dir = Arc::clone(&artwork_dir);
             runtime.spawn(async move {
@@ -646,15 +693,14 @@ pub extern "C" fn zerk_airplay_start(config_json: *const c_char) -> *mut c_char 
                     forward_event1(event, &dir);
                 }
             });
-            runtime.spawn(async move {
-                let factory = |rate: u32, channels: u8| -> Box<dyn openairplay1::AudioSink> {
-                    Box::new(Sink1(AudioOutput::new(rate, channels)))
-                };
-                if let Err(error) = receiver.run(factory, tx).await {
-                    enqueue_error("airplay1", &format!("AirPlay 1 接收已停止：{error}"));
-                }
-            });
-            started = true;
+            let factory: openairplay1::SinkFactory =
+                Arc::new(|rate, channels| Box::new(Sink1(AudioOutput::new(rate, channels))));
+            ctx1 = Some(Arc::new(openairplay1::server::Context {
+                config: receiver.config().clone(),
+                sink_factory: factory,
+                events: tx,
+            }));
+            listen_ports.push(config.port1);
         }
 
         if config.airplay2 {
@@ -666,15 +712,8 @@ pub extern "C" fn zerk_airplay_start(config_json: *const c_char) -> *mut c_char 
                 .advertise(false)
                 .build()
                 .map_err(|error| format!("构建 AirPlay 2 接收器失败：{error}"))?;
-            register_service(
-                &mdns,
-                "_airplay._tcp.local.",
-                &config.name,
-                &host,
-                ip,
-                config.port2,
-                receiver.txt_records(),
-            )?;
+            airplay2_txt = Some(receiver.txt_records());
+            let identity = receiver.identity().clone();
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Event2>();
             let dir = Arc::clone(&artwork_dir);
             runtime.spawn(async move {
@@ -682,25 +721,68 @@ pub extern "C" fn zerk_airplay_start(config_json: *const c_char) -> *mut c_char 
                     forward_event2(event, &dir);
                 }
             });
-            runtime.spawn(async move {
-                let factory = |rate: u32, channels: u8| -> Box<dyn openairplay2::AudioSink> {
-                    Box::new(Sink2(AudioOutput::new(rate, channels)))
-                };
-                if let Err(error) = receiver.run(factory, tx).await {
-                    enqueue_error("airplay2", &format!("AirPlay 2 接收已停止：{error}"));
-                }
-            });
-            started = true;
+            let factory: openairplay2::SinkFactory =
+                Arc::new(|rate, channels| Box::new(Sink2(AudioOutput::new(rate, channels))));
+            ctx2 = Some(Arc::new(openairplay2::server::Context {
+                config: receiver.config().clone(),
+                identity,
+                sink_factory: factory,
+                events: tx,
+            }));
+            listen_ports.push(config.port2);
         }
-        if !started {
+        if ctx1.is_none() && ctx2.is_none() {
             return Err("AirPlay 1 与 AirPlay 2 都没有启用".to_owned());
+        }
+
+        // `_raop._tcp` 带上 AirPlay 2 的 TXT 键（features / pk / pi / flags 等），
+        // 与真实 AirPlay 2 音箱一致；iPad 会经这个服务发起 AirPlay 2 握手。
+        if config.airplay1 {
+            let mut txt = airplay2_txt.clone().unwrap_or_default();
+            txt.extend(raop_txt);
+            register_service(
+                &mdns,
+                "_raop._tcp.local.",
+                &raop_instance,
+                &host,
+                ip,
+                config.port1,
+                txt,
+            )?;
+        }
+        if config.airplay2 {
+            register_service(
+                &mdns,
+                "_airplay._tcp.local.",
+                &config.name,
+                &host,
+                ip,
+                config.port2,
+                airplay2_txt.unwrap_or_default(),
+            )?;
+        }
+
+        // 两个端口都接受 AirPlay 1 / AirPlay 2 请求，按首行分派：iPad 经
+        // `_raop._tcp` 连 5000 端口发的是 AirPlay 2 握手，旧版直接给了 501。
+        for port in listen_ports {
+            let listener = runtime
+                .block_on(async {
+                    tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await
+                })
+                .map_err(|error| format!("监听 AirPlay 端口 {port} 失败：{error}"))?;
+            spawn_accept_loop(
+                &runtime,
+                listener,
+                port,
+                ctx1.clone(),
+                ctx2.clone(),
+                slot1.clone(),
+            );
         }
 
         *lock_slot() = Some(ActiveReceivers {
             runtime: Some(runtime),
             mdns: Some(mdns),
-            #[cfg(windows)]
-            _v6_guards: v6_guards,
         });
         enqueue_json(json!({
             "event": "ready",
@@ -821,34 +903,6 @@ mod tests {
     }
 
     #[test]
-    fn v6_guard_forces_ipv4_fallback_listener() {
-        let probe = std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
-        let port = probe.local_addr().unwrap().port();
-        drop(probe);
-        #[cfg(windows)]
-        let guard = hold_ipv6_port(port).expect("hold v6 port");
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let listener = runtime.block_on(async {
-            match tokio::net::TcpListener::bind((std::net::Ipv6Addr::UNSPECIFIED, port)).await {
-                Ok(l) => l,
-                Err(_) => tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
-                    .await
-                    .expect("v4 fallback"),
-            }
-        });
-        // 关键断言：IPv4 连得上（Windows 上没占住 IPv6 时会 ConnectionRefused）。
-        let stream = std::net::TcpStream::connect(("127.0.0.1", port));
-        assert!(stream.is_ok(), "ipv4 connect failed: {:?}", stream.err());
-        drop(stream);
-        drop(listener);
-        #[cfg(windows)]
-        drop(guard);
-    }
-
-    #[test]
     fn start_accepts_ipv4_and_serves_info() {
         let dir = std::env::temp_dir().join(format!("zerk-airplay-it-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -902,6 +956,36 @@ mod tests {
         let n = stream.read(&mut buf).expect("read options");
         let response = String::from_utf8_lossy(&buf[..n]);
         assert!(response.starts_with("RTSP/1.0 200"), "unexpected options response: {response}");
+        drop(stream);
+
+        // port1 上的 AirPlay 2 握手（真实 iPad 走 `_raop._tcp` 5000 端口）
+        // 必须分派给 AirPlay 2 处理器，而不是被 AirPlay 1 回 501。
+        let mut stream =
+            std::net::TcpStream::connect(("127.0.0.1", 50123)).expect("connect port1 ap2");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream
+            .write_all(b"GET /info RTSP/1.0\r\nCSeq: 1\r\n\r\n")
+            .unwrap();
+        let n = stream.read(&mut buf).expect("read info on port1");
+        let response = String::from_utf8_lossy(&buf[..n]);
+        assert!(
+            response.starts_with("RTSP/1.0 200") && response.contains("application/x-apple-binary-plist"),
+            "unexpected info response on port1: {response}"
+        );
+    }
+
+    #[test]
+    fn airplay2_requests_are_detected_by_first_line() {
+        assert!(looks_like_airplay2("GET /info RTSP/1.0"));
+        assert!(looks_like_airplay2("POST /pair-setup RTSP/1.0"));
+        assert!(looks_like_airplay2("POST /fp-setup RTSP/1.0"));
+        assert!(looks_like_airplay2("GET /info HTTP/1.1"));
+        assert!(!looks_like_airplay2("OPTIONS * RTSP/1.0"));
+        assert!(!looks_like_airplay2("ANNOUNCE rtsp://192.168.1.2/1 RTSP/1.0"));
+        assert!(!looks_like_airplay2("SETUP rtsp://192.168.1.2/1 RTSP/1.0"));
+        assert!(!looks_like_airplay2(""));
     }
 
     #[test]

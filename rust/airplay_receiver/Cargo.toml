@@ -12,8 +12,8 @@ path = "src/lib.rs"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-openairplay1 = "0.3"
-openairplay2 = "0.5"
+openairplay1 = { path = "../../third_party/openairplay1" }
+openairplay2 = { path = "../../third_party/openairplay2" }
 mdns-sd = "0.23"
 serde_json = "1"
 sha2 = "0.10"

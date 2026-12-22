@@ -159,7 +159,10 @@ fn ffi_start_pair_and_setup_end_to_end() {
     }
     assert!(!address.is_empty(), "no ready event with address");
 
-    let mut stream = TcpStream::connect((address.as_str(), 57000)).expect("connect port2");
+    // 真实 iPad 通过 `_raop._tcp` 公布的 5000 端口（这里对应 port1）发起
+    // AirPlay 2 握手；统一入口必须把它分派给 AirPlay 2 处理器。
+    let mut stream =
+        TcpStream::connect((address.as_str(), 57001)).expect("connect port1 (raop)");
     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
 
     // /info 明文
@@ -250,5 +253,13 @@ fn ffi_start_pair_and_setup_end_to_end() {
         }
     }
     assert!(started, "no airplay2 session_started event");
+
+    // port2（`_airplay._tcp`）同样能响应 AirPlay 2 的 /info。
+    let mut stream2 = TcpStream::connect((address.as_str(), 57000)).expect("connect port2");
+    stream2.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let (status, body) = plain_request(&mut stream2, "GET /info HTTP/1.1\r\nCSeq: 0", &[]);
+    assert!(status.starts_with("HTTP/1.1 200"), "port2 info status: {status}");
+    assert!(body.len() > 100);
+
     let _ = std::fs::remove_dir_all(&dir);
 }

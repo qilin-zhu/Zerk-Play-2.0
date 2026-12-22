@@ -14,3 +14,14 @@
 > AGPL-3.0 具有网络分发传染性：若在本项目中分发包含上述组件的可执行文件，
 > 需要遵守 AGPL-3.0 的源码提供义务。若需保持整个应用仅为 GPL-3.0，应移除或
 > 以独立进程/独立许可证方式替换该组件。
+
+## openairplay1 / openairplay2（AirPlay 1 / AirPlay 2 接收）
+
+- 路径：`third_party/openairplay1`（0.3.0）、`third_party/openairplay2`（0.5.0）
+- 来源：crates.io 发布的 `openairplay1` / `openairplay2`（st3fan）
+- 许可证：MIT（见各自目录下的 `LICENSE`、`NOTICE.md`）
+- 用途：Zerk Play 的 AirPlay 1 / AirPlay 2 音频投屏接收。
+- 本地修改：
+  1. 两库的 `server::handle_connection` 改为 `pub`，openairplay1 额外导出 `SessionSlot`，供统一端口按请求首行把连接分派给 AirPlay 1 或 AirPlay 2 处理器（真实 iPad 经 `_raop._tcp` 5000 端口发起 AirPlay 2 握手）。
+  2. `openairplay2` 的 `Identity` 增加 `Clone`；新增 `realtime` 模块，支持 SETUP `type=96` 的实时音频（ChaCha20-Poly1305 解密 + ALAC 解码 + 写入播放队列）；`FLUSH` 方法返回 200 并清空队列。
+  3. 补全 `tests/data` golden 数据与 dev-dependencies，便于 `cargo test`。
