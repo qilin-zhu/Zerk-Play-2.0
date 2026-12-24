@@ -16,7 +16,13 @@ import '../../ui/pages/fn_music/lrc.dart';
 
 @immutable
 final class CastLyrics {
-  const CastLyrics({this.lines = const [], this.plain = '', this.trackId = '', this.coverUrl = ''});
+  const CastLyrics({
+    this.lines = const [],
+    this.plain = '',
+    this.trackId = '',
+    this.coverUrl = '',
+    this.artist = '',
+  });
 
   /// 带时间轴的 LRC 行（空行已去掉）。
   final List<LrcLine> lines;
@@ -29,6 +35,9 @@ final class CastLyrics {
 
   /// 匹配到的飞牛曲目封面地址（1600）；没有匹配/没有封面为空。
   final String coverUrl;
+
+  /// 匹配到的曲库歌手；用于发送端没给可靠歌手时补显示。
+  final String artist;
 
   bool get isEmpty => lines.isEmpty && plain.trim().isEmpty;
 }
@@ -52,24 +61,32 @@ final class CastLyricResolver {
   final FnMusicApi? api;
 
   /// 先搜「歌名 歌手」，没有可接受的候选或候选都没歌词时再退到只搜歌名。
-  /// 最多试少量候选，避免一次投屏打一串请求。
+  /// 最多试少量候选，避免一次投屏打一串请求。退到纯歌名时不再用歌手参与打分：
+  /// 发送端可能把歌手字段写成了歌词等脏数据，歌手对不上会把所有候选都拒掉。
   Future<CastLyrics?> resolve(DidlMeta meta) async {
     final api = this.api;
     final title = meta.title?.trim() ?? '';
     if (api == null || title.isEmpty) return null;
     final artist = meta.artist?.trim() ?? '';
-    final queries = <String>[
-      if (artist.isNotEmpty) '$title $artist',
-      if (artist.isEmpty || '$title $artist' != title) title,
+    final noArtist = DidlMeta(
+      title: meta.title,
+      album: meta.album,
+      duration: meta.duration,
+      isAudio: meta.isAudio,
+      artwork: meta.artwork,
+    );
+    final attempts = <(String, DidlMeta)>[
+      if (artist.isNotEmpty) ('$title $artist', meta),
+      if (artist.isEmpty || '$title $artist' != title) (title, artist.isEmpty ? meta : noArtist),
     ];
-    for (final q in queries) {
+    for (final (q, m) in attempts) {
       List<FnMusicSong> songs;
       try {
         songs = (await api.search(q)).songs;
       } catch (_) {
         continue;
       }
-      final ranked = rankSongs(songs, meta);
+      final ranked = rankSongs(songs, m);
       for (final song in ranked.take(3)) {
         String raw;
         try {
@@ -83,8 +100,10 @@ final class CastLyricResolver {
             if (l.text.trim().isNotEmpty) l,
         ];
         final cover = api.coverUrl(song.coverId, size: 1600);
-        if (lines.isEmpty) return CastLyrics(plain: raw.trim(), trackId: song.id, coverUrl: cover);
-        return CastLyrics(lines: lines, trackId: song.id, coverUrl: cover);
+        if (lines.isEmpty) {
+          return CastLyrics(plain: raw.trim(), trackId: song.id, coverUrl: cover, artist: song.artist);
+        }
+        return CastLyrics(lines: lines, trackId: song.id, coverUrl: cover, artist: song.artist);
       }
     }
     return null;
@@ -93,10 +112,13 @@ final class CastLyricResolver {
   /// 只匹配封面：按元数据搜曲库，命中第一首有封面的候选就返回其 1600 封面
   /// 地址。妙播已经带了内嵌歌词（`mLrc`）时歌词不再查库，但仍用它补封面；
   /// 不要求候选歌有歌词，找不到/出错返回空串。
-  Future<String> resolveCover(DidlMeta meta) async {
+  Future<String> resolveCover(DidlMeta meta) async => (await resolveCoverMatch(meta)).coverUrl;
+
+  /// 同 [resolveCover]，但一并带回匹配到的曲库歌手，供发送端歌手不可用时补显示。
+  Future<CastLyrics> resolveCoverMatch(DidlMeta meta) async {
     final api = this.api;
     final title = meta.title?.trim() ?? '';
-    if (api == null || title.isEmpty) return '';
+    if (api == null || title.isEmpty) return const CastLyrics();
     final artist = meta.artist?.trim() ?? '';
     final queries = <String>[
       if (artist.isNotEmpty) '$title $artist',
@@ -113,14 +135,18 @@ final class CastLyricResolver {
       // 保证「歌名 歌手」搜到歌就默认显示第一张封面（投屏页不能空封面）。
       for (final song in rankSongs(songs, meta).take(3)) {
         final cover = api.coverUrl(song.coverId, size: 1600);
-        if (cover.isNotEmpty) return cover;
+        if (cover.isNotEmpty) {
+          return CastLyrics(trackId: song.id, coverUrl: cover, artist: song.artist);
+        }
       }
       for (final song in songs) {
         final cover = api.coverUrl(song.coverId, size: 1600);
-        if (cover.isNotEmpty) return cover;
+        if (cover.isNotEmpty) {
+          return CastLyrics(trackId: song.id, coverUrl: cover, artist: song.artist);
+        }
       }
     }
-    return '';
+    return const CastLyrics();
   }
 
   /// 按可信度从高到低排出可接受的候选；不像的候选直接丢掉。

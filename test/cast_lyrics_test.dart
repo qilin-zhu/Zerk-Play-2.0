@@ -176,8 +176,25 @@ void main() {
       api.close();
     });
 
-    test('最像的那首没歌词时换下一首候选', () async {
-      final best = _song('t1', '晴天', '周杰伦', album: '叶惠美', duration: 269);
+    test('歌手字段是歌词导致匹配失败时，退回纯歌名重试仍能找回歌词', () async {
+      final log = <String>[];
+      final t1 = _song('t1', '晴天', '周杰伦');
+      final api = _api(
+        search: (q) {
+          log.add('q=$q');
+          return q == '晴天' ? [_json(t1)] : const [];
+        },
+        lyrics: {'t1': '[00:00.00]第一句'},
+        log: log,
+      );
+      final r = await CastLyricResolver(api).resolve(_meta('晴天', artist: '故事的小黄花'));
+      expect(r, isNotNull);
+      expect(r!.lines.single.text, '第一句');
+      expect(r.artist, '周杰伦');
+      api.close();
+    });
+
+    test('最像的那首没歌词时换下一首候选', () async {      final best = _song('t1', '晴天', '周杰伦', album: '叶惠美', duration: 269);
       final second = _song('t2', '晴天', '周杰伦', album: '精选集', duration: 280);
       final api = _api(
         search: (q) => q == '晴天' ? [_json(best), _json(second)] : const [],

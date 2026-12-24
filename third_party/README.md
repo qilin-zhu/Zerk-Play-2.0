@@ -10,6 +10,7 @@
 - 本地修改：
   1. `miplay_sdk/Cargo.toml`：`if-addrs` 路径改为 `../if_addrs`。
   2. `miplay_sdk/src/protocol.rs`：`media_info` 事件附带 `mLrc` 歌词字段并补充单测。
+  3. `miplay_sdk/src/protocol.rs`：清洗 `media_info` 的歌手字段——部分音乐 App 会把当前歌词行或整段 LRC 写进歌手字段；识别为歌词时清空 `artist`（整段 LRC 改放到 `lyrics`），派生 `track_id` 时也忽略被占用的歌手，避免把歌词行变化当成换歌而反复搜索。补充单测。
 
 > AGPL-3.0 具有网络分发传染性：若在本项目中分发包含上述组件的可执行文件，
 > 需要遵守 AGPL-3.0 的源码提供义务。若需保持整个应用仅为 GPL-3.0，应移除或

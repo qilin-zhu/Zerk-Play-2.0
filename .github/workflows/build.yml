@@ -19,7 +19,7 @@ env:
   # Single source of truth for the release tag, the asset names and the
   # installer. Keep it in sync with pubspec.yaml (version:) and
   # lib/core/log/app_log.dart (appVersion).
-  APP_VERSION: '2.11.1'
+  APP_VERSION: '2.11.2'
 
 # The release job pushes a tag and uploads assets.
 permissions:
@@ -493,7 +493,7 @@ jobs:
             dist/ZerkPlay-${{ env.APP_VERSION }}-android.apk
             dist/ZerkPlay-${{ env.APP_VERSION }}-android-arm32.apk
           body: |
-            **测试版 ${{ env.APP_VERSION }}**：投屏接收新增小米妙播（手机控制中心音频投到本机，带封面与歌词）。
+            **测试版 ${{ env.APP_VERSION }}**：修复小米妙播部分歌曲歌手栏显示成歌词、反复搜索导致找不到封面和歌词的问题。
 
             | 平台 | 文件 | 说明 |
             | --- | --- | --- |
@@ -502,13 +502,5 @@ jobs:
             | Android | `ZerkPlay-${{ env.APP_VERSION }}-android.apk` | 通用包（arm64 + 32 位 ARM + x86_64） |
             | Android 32 位 | `ZerkPlay-${{ env.APP_VERSION }}-android-arm32.apk` | 只有 32 位 ARM，给通用包装不上的老盒子 |
 
-            **为什么手机搜不到**
-            接收端之前只往 `0.0.0.0:1900` 绑一次 socket，组播也只加入一次。系统会把这一次加入落到「默认组播网卡」上——这台机器上是 VPN 那块（`et_12_s5sz` / 192.168.36.33）。手机在 WLAN（192.168.10.x）喊 M-SEARCH，包根本没进到 socket 里，所以列表里永远看不到这台设备。
-
-            现在按网卡逐个绑定 1900，并且**在各自的网卡上**加入组播；应答从「对端所在网段那块网卡」的 socket 发出，源地址和 LOCATION 一致。网卡变化（插网线、Wi-Fi 换网段、VPN 起落）会在 60 秒内自动重绑。顺带修掉一个笔误：M-SEARCH 应答里的 LOCATION 之前用的是固定地址，上一版「按来源网段回地址」的改动其实一直没生效。
-
-            **设置 → 投屏接收 里能扫码登录 B站**
-            这一节的开关下面现在是一张二维码：用手机 **B站 App** 扫码并确认，本机就拿到「云视听小电视」TV 端身份的 `access_token`，设置里会显示已登录的昵称，可以随时退出。普通 DLNA 第三方接收端一律封顶 720P，只有 TV 端身份才要得到 1080P——这是接下来接 B站投屏协议的前提。这一版只做到登录与保存，1080P 投屏链路还在做。
-
-            **这一版怎么验的**
-            搜索：本机实测，修复前从 WLAN 网卡发 M-SEARCH 应答 0 条，修复后 6 条、LOCATION 全部是 WLAN 地址。登录：实跑 `passport.bilibili.com` 的 TV 登录接口，二维码生成、轮询返回「未扫码」都正常（签名用 TV 端 appkey/appsec）。全量 91 个测试通过，静态分析干净。
+            **修复内容**
+            有些音乐 App 会把当前歌词行或整段 LRC 写进歌手字段，导致妙播页歌手栏显示歌词，且每换一句歌词就被当成换歌重新搜索；带着歌词当歌手去曲库又匹配不上，封面和歌词一直出不来。现在会识别被歌词占用的歌手字段并忽略（整段 LRC 直接当歌词用），按歌名匹配曲库，再用曲库的歌手和封面补齐显示；同一首歌内歌词行变化也不会再触发重复搜索。

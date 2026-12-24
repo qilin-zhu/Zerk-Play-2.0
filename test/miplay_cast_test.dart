@@ -11,6 +11,7 @@ import 'package:zerk_play/l10n/l10n.dart';
 import 'package:zerk_play/playback/dlna/cast_lyrics.dart';
 import 'package:zerk_play/playback/miplay/miplay_stage_source.dart';
 import 'package:zerk_play/services/fnmusic/fn_music_api.dart';
+import 'package:zerk_play/services/miplay/miplay_metadata.dart';
 import 'package:zerk_play/services/miplay/miplay_service.dart';
 import 'package:zerk_play/services/miplay/miplay_session.dart';
 import 'package:zerk_play/ui/pages/fn_music/fn_music_player_page.dart';
@@ -115,6 +116,161 @@ void main() {
     expect(jsonInt(null), isNull);
     expect(jsonText('  网易云音乐 '), '网易云音乐');
     expect(jsonText(42), '');
+  });
+
+  test('识别歌手字段被歌词占用', () {
+    const lrc = '[00:00.00]故事的小黄花\n[00:05.50]从出生那年就飘着';
+    expect(looksLikeLyrics('周杰伦'), isFalse);
+    expect(looksLikeLyrics('故事的小黄花'), isFalse);
+    expect(looksLikeLyrics('[00:01.00]故事的小黄花'), isTrue);
+    expect(looksLikeLyrics('[ti:晴天]'), isTrue);
+    expect(looksLikeLyrics('周杰伦 / 费玉清'), isFalse);
+    expect(looksLikeLyrics('故事的小黄花\n从出生那年就飘着'), isTrue);
+    expect(artistIsLyrics('从出生那年就飘着', lrc), isTrue);
+    expect(artistIsLyrics('周杰伦', lrc), isFalse);
+    expect(cleanArtist('从出生那年就飘着', lrc), '');
+    expect(cleanArtist(' 周杰伦 ', lrc), '周杰伦');
+  });
+
+  test('同一首歌歌手字段变成歌词时清空/忽略，换歌重新接受歌手', () {
+    final service = MiplayService();
+    addTearDown(service.dispose);
+    const lrc = '[00:00.00]故事的小黄花\n[00:05.50]从出生那年就飘着';
+
+    service.handleEvent({
+      'event': 'media_info',
+      'title': '晴天',
+      'artist': '周杰伦',
+      'album': '叶惠美',
+      'lyrics': lrc,
+      'duration_ms': 269000,
+      'playing': false,
+    });
+    expect(service.session.value?.artist, '周杰伦');
+
+    // 同一首歌，歌手字段变成歌词行：保留已验证的歌手，不覆盖成歌词。
+    service.handleEvent({
+      'event': 'media_info',
+      'title': '晴天',
+      'artist': '从出生那年就飘着',
+      'album': '叶惠美',
+      'lyrics': lrc,
+    });
+    expect(service.session.value?.artist, '周杰伦');
+    expect(service.session.value?.title, '晴天');
+
+    // 换首歌恢复正常元数据。
+    service.handleEvent({
+      'event': 'media_info',
+      'title': '夜曲',
+      'artist': '周杰伦',
+      'album': '十一月的萧邦',
+    });
+    expect(service.session.value?.title, '夜曲');
+    expect(service.session.value?.artist, '周杰伦');
+
+    // 没有内嵌歌词时：首次收到歌词行、下一行又变，就要判定歌手字段不可信，
+    // 清空歌手并忽略后续变化，直到真正换歌。
+    final plain = MiplayService();
+    addTearDown(plain.dispose);
+    plain.handleEvent({'event': 'media_info', 'title': '晴天', 'artist': '周杰伦', 'album': '叶惠美'});
+    plain.handleEvent({'event': 'media_info', 'title': '晴天', 'artist': '故事的小黄花', 'album': '叶惠美'});
+    expect(plain.session.value?.artist, '');
+    plain.handleEvent({'event': 'media_info', 'title': '晴天', 'artist': '从出生那年就飘着', 'album': '叶惠美'});
+    expect(plain.session.value?.artist, '');
+    plain.handleEvent({'event': 'media_info', 'title': '夜曲', 'artist': '周杰伦', 'album': '十一月的萧邦'});
+    expect(plain.session.value?.artist, '周杰伦');
+  });
+
+  test('曲库匹配：歌手是歌词时仍按歌名找回封面与曲库歌手', () async {
+    final api = _mockApi(
+      byQuery: {
+        '晴天': [_track('t1', '晴天', '周杰伦', '叶惠美', 269)],
+      },
+      lyrics: {'t1': '[00:00.00]第一句\n[00:05.00]第二句'},
+      requests: [],
+    );
+    final service = MiplayService();
+    addTearDown(service.dispose);
+    final source = MiplayStageSource(service: service, api: api);
+    addTearDown(() {
+      source.dispose();
+      api.close();
+    });
+
+    // 发送端把歌词塞进歌手字段（甚至不带曲库歌手），同时给了内嵌歌词。
+    service.handleEvent({
+      'event': 'media_info',
+      'title': '晴天',
+      'artist': '故事的小黄花',
+      'album': '叶惠美',
+      'lyrics': '[00:00.00]故事的小黄花\n[00:05.00]从出生那年就飘着',
+      'duration_ms': 269000,
+    });
+    expect(service.session.value?.artist, '');
+
+    // 等曲库按歌名匹配完成：歌手字段被占用时，用曲库歌手补显示、补封面。
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    final track = source.track!;
+    expect(track.artist, '周杰伦', reason: '用曲库匹配到的歌手补显示');
+    expect(track.coverUrl, contains('/api/v1/static/cover'));
+    // 有内嵌歌词时歌词直接用手机推的，不去曲库拿歌词。
+    expect(source.lyrics.map((l) => l.text).toList(), ['故事的小黄花', '从出生那年就飘着']);
+  });
+
+  test('曲库匹配：未带内嵌歌词且歌手变成歌词时，按歌名找回歌词与曲库歌手且不反复重搜', () async {
+    final requests = <Uri>[];
+    final api = _mockApi(
+      byQuery: {
+        '晴天': [_track('t1', '晴天', '周杰伦', '叶惠美', 269)],
+      },
+      lyrics: {'t1': '[00:00.00]第一句\n[00:05.00]第二句'},
+      requests: requests,
+    );
+    final service = MiplayService();
+    addTearDown(service.dispose);
+    final source = MiplayStageSource(service: service, api: api);
+    addTearDown(() {
+      source.dispose();
+      api.close();
+    });
+
+    service.handleEvent({
+      'event': 'media_info',
+      'title': '晴天',
+      'artist': '周杰伦',
+      'album': '叶惠美',
+      'duration_ms': 269000,
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(source.lyrics.map((l) => l.text).toList(), ['第一句', '第二句']);
+
+    // 歌手字段变成歌词行：判定不可信，清空歌手，仍用曲库匹配结果展示。
+    service.handleEvent({
+      'event': 'media_info',
+      'title': '晴天',
+      'artist': '故事的小黄花',
+      'album': '叶惠美',
+      'position_ms': 1000,
+    });
+    expect(service.session.value?.artist, '');
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(source.track?.artist, '周杰伦');
+    expect(source.lyrics.map((l) => l.text).toList(), ['第一句', '第二句']);
+
+    // 后续歌词行继续变化，不应再触发搜索。
+    final before = requests.where((u) => u.path.endsWith('/search/track')).length;
+    service.handleEvent({
+      'event': 'media_info',
+      'title': '晴天',
+      'artist': '从出生那年就飘着',
+      'album': '叶惠美',
+      'position_ms': 5200,
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 130));
+    final after = requests.where((u) => u.path.endsWith('/search/track')).length;
+    expect(after, before);
+    expect(source.track?.artist, '周杰伦');
   });
 
   test('妙播数据源：会话映射到曲目/进度/能力开关', () {

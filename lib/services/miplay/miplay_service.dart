@@ -25,6 +25,7 @@ import '../../ui/pages/fn_music/fn_music_player_page.dart';
 import '../dlna/multicast_lock.dart';
 import '../fnmusic/fn_music_api.dart';
 import 'miplay_ffi.dart';
+import 'miplay_metadata.dart';
 import 'miplay_session.dart';
 
 final class MiplayService {
@@ -49,6 +50,11 @@ final class MiplayService {
   String _runningName = '';
   String _sourceName = '';
   MiplaySession? _current;
+
+  /// 当前曲目已验证的歌手（发送端把歌手字段改写成歌词时仍保留真实值/留空）。
+  String _cleanArtist = '';
+  bool _artistPoisoned = false;
+  bool _artistNoticeLogged = false;
 
   /// 设置页用它显示「有没有起来、地址在哪、失败原因」。
   final status = ValueNotifier<MiplayStatus>(const MiplayStatus());
@@ -185,15 +191,32 @@ final class MiplayService {
     }
   }
 
+  /// 测试/调试用：注入一条原生事件。
+  void handleEvent(Map<String, dynamic> event) => _onEvent(event);
+
   void _onMediaInfo(Map<String, dynamic> e) {
     final old = _current;
     final title = jsonText(e['title']);
-    final artist = jsonText(e['artist']);
+    final rawArtist = jsonText(e['artist']);
     final album = jsonText(e['album']);
+    var lyrics = jsonText(e['lyrics']);
+    // 有些发送端把整段 LRC 塞进歌手字段：转移到歌词，歌手按空处理。
+    if (lyrics.isEmpty && looksLikeLyrics(rawArtist)) {
+      lyrics = rawArtist;
+    }
+    final oldTitle = old?.title ?? '';
+    final titleKnown = title.isNotEmpty && oldTitle.isNotEmpty;
     final trackChanged = old != null &&
         old.hasMedia &&
-        ((title.isNotEmpty && old.title.isNotEmpty && title != old.title) ||
-            (title.isEmpty && artist.isNotEmpty && old.artist.isNotEmpty && artist != old.artist));
+        (titleKnown
+            ? title != oldTitle
+            : (title.isNotEmpty && oldTitle.isEmpty)
+                ? true
+                : (title.isEmpty &&
+                    oldTitle.isEmpty &&
+                    rawArtist.isNotEmpty &&
+                    old.artist.isNotEmpty &&
+                    rawArtist != old.artist));
     final base = trackChanged
         ? MiplaySession(
             playing: old.playing,
@@ -202,14 +225,53 @@ final class MiplayService {
             sourceName: old.sourceName,
           )
         : (old ?? const MiplaySession());
+
+    // 发送端有时把当前歌词行写进歌手字段（锁屏/车载歌词投影）：同一首
+    // 歌里歌手文字来回变、或明显是歌词/内嵌歌词的一行，都不当成歌手。
+    var artist = rawArtist;
+    final rawArtistIsLyrics = rawArtist.isNotEmpty && artistIsLyrics(rawArtist, lyrics);
+    final freshTrack = old == null || !old.hasMedia || trackChanged;
+    if (freshTrack) {
+      _cleanArtist = '';
+      _artistPoisoned = false;
+      _artistNoticeLogged = false;
+      if (rawArtist.isEmpty) {
+        artist = '';
+      } else if (rawArtistIsLyrics) {
+        artist = '';
+        _artistPoisoned = true;
+        _logArtistIgnored();
+      } else {
+        _cleanArtist = rawArtist;
+        artist = rawArtist;
+      }
+    } else if (rawArtist.isEmpty) {
+      artist = _cleanArtist;
+    } else if (_artistPoisoned) {
+      artist = _cleanArtist;
+    } else if (rawArtistIsLyrics) {
+      _artistPoisoned = true;
+      _logArtistIgnored();
+      artist = _cleanArtist;
+    } else if (_cleanArtist.isEmpty) {
+      _cleanArtist = rawArtist;
+      artist = rawArtist;
+    } else if (rawArtist != _cleanArtist) {
+      // 同一首歌（歌名没变）歌手文字却在变：多半是歌词投影，清掉歌手让
+      // 匹配退回只搜歌名，避免每换一行歌词就重搜一次封面/歌词。
+      _artistPoisoned = true;
+      _cleanArtist = '';
+      _logArtistIgnored();
+      artist = '';
+    }
+
     final duration = jsonInt(e['duration_ms']);
     final position = jsonInt(e['position_ms']);
     final artwork = jsonText(e['artwork']);
-    final lyrics = jsonText(e['lyrics']);
     final trackId = jsonText(e['track_id']);
     final next = base.copyWith(
       title: title.isNotEmpty ? title : (trackChanged ? '' : base.title),
-      artist: artist.isNotEmpty ? artist : (trackChanged ? '' : base.artist),
+      artist: artist,
       album: album.isNotEmpty ? album : (trackChanged ? '' : base.album),
       artwork: artwork.isNotEmpty ? artwork : (trackChanged ? '' : base.artwork),
       lyrics: lyrics.isNotEmpty ? lyrics : (trackChanged ? '' : base.lyrics),
@@ -223,6 +285,12 @@ final class MiplayService {
       _cancelStopGrace();
       unawaited(_ensurePage());
     }
+  }
+
+  void _logArtistIgnored() {
+    if (_artistNoticeLogged) return;
+    _artistNoticeLogged = true;
+    _log('歌手字段被歌词占用，已忽略（按歌名匹配封面与歌词）');
   }
 
   void _onPlaybackState(Map<String, dynamic> e) {
@@ -264,6 +332,9 @@ final class MiplayService {
     _cancelStopGrace();
     _current = null;
     _sourceName = '';
+    _cleanArtist = '';
+    _artistPoisoned = false;
+    _artistNoticeLogged = false;
     session.value = null;
     _pageDismissed = false;
     _popPage();
@@ -373,6 +444,9 @@ final class MiplayService {
     _runningName = '';
     _current = null;
     _sourceName = '';
+    _cleanArtist = '';
+    _artistPoisoned = false;
+    _artistNoticeLogged = false;
     session.value = null;
     _pageDismissed = false;
     _popPage();

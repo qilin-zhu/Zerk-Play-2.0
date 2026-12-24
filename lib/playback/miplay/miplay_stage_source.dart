@@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../services/dlna/didl.dart';
 import '../../services/fnmusic/fn_music_api.dart';
+import '../../services/miplay/miplay_metadata.dart';
 import '../../services/miplay/miplay_service.dart';
 import '../../services/miplay/miplay_session.dart';
 import '../../ui/pages/fn_music/lrc.dart';
@@ -37,6 +38,7 @@ final class MiplayStageSource extends ChangeNotifier implements MusicStageSource
   bool _lyricsLoading = false;
   String? _lyricsError;
   String _matchedCover = '';
+  String _matchedArtist = '';
   String _lyricSig = '';
   int _lyricGen = 0;
 
@@ -61,7 +63,11 @@ final class MiplayStageSource extends ChangeNotifier implements MusicStageSource
   /// 换歌或内嵌歌词变化时才重新找歌词，进度刷新不触发请求。
   void _syncLyrics() {
     final s = _session;
-    final sig = s == null ? '' : '${s.trackId}\u0000${s.title}\u0000${s.artist}\u0000${s.album}\u0000${s.lyrics}';
+    final artist = s == null ? '' : cleanArtist(s.artist, s.lyrics);
+    // 派生出来的 track_id（metadata:...）会随歌手字段变化，忽略它避免反复重搜。
+    final rawId = s?.trackId ?? '';
+    final trackId = rawId.startsWith('metadata:') ? '' : rawId;
+    final sig = s == null ? '' : '$trackId\u0000${s.title}\u0000$artist\u0000${s.album}\u0000${s.lyrics}';
     if (sig == _lyricSig) return;
     _lyricSig = sig;
     final gen = ++_lyricGen;
@@ -70,11 +76,12 @@ final class MiplayStageSource extends ChangeNotifier implements MusicStageSource
     _lyricsLoading = false;
     _lyricsError = null;
     _matchedCover = '';
+    _matchedArtist = '';
     if (s == null) return;
     final inline = castLyricsFromInline(s.lyrics);
     final meta = DidlMeta(
       title: s.title,
-      artist: s.artist.isEmpty ? null : s.artist,
+      artist: artist.isEmpty ? null : artist,
       album: s.album.isEmpty ? null : s.album,
       duration: s.durationMs > 0 ? Duration(milliseconds: s.durationMs) : null,
       isAudio: true,
@@ -87,10 +94,11 @@ final class MiplayStageSource extends ChangeNotifier implements MusicStageSource
       // 手机自带歌词时歌词就用内嵌的，但封面仍按元数据去飞牛库匹配一张：
       // 很多手机只推歌词不给 artwork，不匹配就只剩占位图标。
       if (api != null && title.isNotEmpty) {
-        unawaited(CastLyricResolver(api).resolveCover(meta).then((cover) {
-          if (_disposed || gen != _lyricGen || cover.isEmpty) return;
-          _matchedCover = cover;
-          notifyListeners();
+        unawaited(CastLyricResolver(api).resolveCoverMatch(meta).then((match) {
+          if (_disposed || gen != _lyricGen) return;
+          if (match.coverUrl.isNotEmpty) _matchedCover = match.coverUrl;
+          if (match.artist.isNotEmpty) _matchedArtist = match.artist;
+          if (match.coverUrl.isNotEmpty || match.artist.isNotEmpty) notifyListeners();
         }, onError: (Object _) {}));
       }
       return;
@@ -113,7 +121,9 @@ final class MiplayStageSource extends ChangeNotifier implements MusicStageSource
       var cover = r?.coverUrl ?? '';
       if (cover.isEmpty) {
         try {
-          cover = await resolver.resolveCover(meta);
+          final match = await resolver.resolveCoverMatch(meta);
+          cover = match.coverUrl;
+          if (match.artist.isNotEmpty) _matchedArtist = match.artist;
         } catch (_) {
           cover = '';
         }
@@ -123,6 +133,7 @@ final class MiplayStageSource extends ChangeNotifier implements MusicStageSource
       if (r != null) {
         _lyrics = r.lines;
         _plainLyrics = r.plain;
+        if (r.artist.isNotEmpty) _matchedArtist = r.artist;
       }
       _matchedCover = cover;
       notifyListeners();
@@ -138,10 +149,14 @@ final class MiplayStageSource extends ChangeNotifier implements MusicStageSource
     // 这台设备取不到就会变成空白；曲库没搜到才退回手机 artwork。
     final useMatched = _matchedCover.isNotEmpty;
     final cover = useMatched ? _matchedCover : artwork;
+    final sessionArtist = cleanArtist(s.artist, s.lyrics);
+    final artist = sessionArtist.isNotEmpty ? sessionArtist : _matchedArtist;
+    final rawId = s.trackId;
+    final trackId = rawId.startsWith('metadata:') ? '' : rawId;
     return StageTrack(
-      id: '${s.trackId}|${s.title}|${s.artist}|${s.album}',
+      id: '$trackId|${s.title}|$artist|${s.album}',
       title: s.title.trim(),
-      artist: s.artist.trim(),
+      artist: artist,
       album: s.album.trim(),
       coverUrl: cover,
       coverThumbUrl: cover,

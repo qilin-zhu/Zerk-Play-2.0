@@ -2164,6 +2164,122 @@ fn json_u64_field(value: &Value, names: &[&str]) -> Option<u64> {
     })
 }
 
+fn has_lrc_timestamp_field(inner: &str) -> bool {
+    let trimmed = inner.trim();
+    let Some((minutes, rest)) = trimmed.split_once(':') else {
+        return false;
+    };
+    if minutes.is_empty()
+        || minutes.len() > 3
+        || !minutes.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let mut parts = rest.split(['.', ':']);
+    let Some(seconds) = parts.next() else {
+        return false;
+    };
+    if seconds.is_empty()
+        || seconds.len() > 2
+        || !seconds.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return false;
+    }
+    parts.all(|part| {
+        !part.is_empty() && part.len() <= 3 && part.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+fn has_lrc_timestamp(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index + 2 < bytes.len() {
+        let open = bytes[index];
+        if open == b'[' || open == b'<' {
+            let close = if open == b'[' { b']' } else { b'>' };
+            if let Some(offset) = bytes[index + 1..].iter().position(|byte| *byte == close) {
+                let end = index + 1 + offset;
+                if has_lrc_timestamp_field(&text[index + 1..end]) {
+                    return true;
+                }
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
+fn has_lrc_meta_tag(text: &str) -> bool {
+    let lower = text.trim_start().to_ascii_lowercase();
+    [
+        "[ti:", "[ar:", "[al:", "[by:", "[offset:", "[length:", "[re:", "[ve:",
+    ]
+    .iter()
+    .any(|tag| lower.contains(tag))
+}
+
+fn strip_lrc_markers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut closing = None;
+    for character in text.chars() {
+        match closing {
+            Some(close) => {
+                if character == close {
+                    closing = None;
+                }
+            }
+            None => match character {
+                '[' => closing = Some(']'),
+                '<' => closing = Some('>'),
+                _ => out.push(character),
+            },
+        }
+    }
+    out
+}
+
+fn normalize_lyric_text(text: &str) -> String {
+    let mut out = String::new();
+    for character in strip_lrc_markers(text).chars() {
+        if character.is_alphanumeric() {
+            for lower in character.to_lowercase() {
+                out.push(lower);
+            }
+        }
+    }
+    out
+}
+
+/// 有些音乐 App 把当前歌词行/整段 LRC 写进歌手字段（锁屏、车载歌词投影）。
+/// 这种伪歌手不能拿去展示或匹配曲库，否则歌名+歌手搜不到封面和歌词，且每换
+/// 一行歌词都像换了一首歌。返回 true 时调用方应清空歌手。
+fn artist_is_lyrics(artist: &str, lyrics: Option<&str>) -> bool {
+    let artist = artist.trim();
+    if artist.is_empty() {
+        return false;
+    }
+    if artist.contains('\n') || artist.contains('\r') {
+        return true;
+    }
+    if has_lrc_timestamp(artist) || has_lrc_meta_tag(artist) {
+        return true;
+    }
+    if artist.chars().count() > 80 {
+        return true;
+    }
+    let Some(lyrics) = lyrics else {
+        return false;
+    };
+    let folded_artist = normalize_lyric_text(artist);
+    if folded_artist.chars().count() < 2 {
+        return false;
+    }
+    lyrics.lines().any(|line| {
+        let folded_line = normalize_lyric_text(line);
+        !folded_line.is_empty() && folded_line == folded_artist
+    })
+}
+
 fn media_info_value(body: &[u8]) -> Option<Value> {
     let value = parse_json_payload(body)?;
     for key in ["mediaInfo", "mediaInfoEx", "metadata"] {
@@ -2182,10 +2298,13 @@ fn media_info_value(body: &[u8]) -> Option<Value> {
 
 fn media_identity(body: &[u8]) -> Option<String> {
     let value = media_info_value(body)?;
+    let lyrics = json_string_field(&value, &["mLrc", "lyrics", "lyric"]);
     let id =
         json_string_field(&value, &["mAudioId", "audioId", "mId", "id", "mediaId"]).unwrap_or("");
     let title = json_string_field(&value, &["mTitle", "title"]).unwrap_or("");
-    let artist = json_string_field(&value, &["mArtist", "artist"]).unwrap_or("");
+    let artist = json_string_field(&value, &["mArtist", "artist"])
+        .filter(|artist| !artist_is_lyrics(artist, lyrics))
+        .unwrap_or("");
     let album = json_string_field(&value, &["mAlbum", "album"]).unwrap_or("");
     if id.is_empty() && title.is_empty() && artist.is_empty() && album.is_empty() {
         return None;
@@ -2198,7 +2317,19 @@ fn emit_media_info(body: &[u8], events: &EventEmitter) {
         return;
     };
     let title = json_string_field(&value, &["mTitle", "title"]).unwrap_or("");
-    let artist = json_string_field(&value, &["mArtist", "artist"]).unwrap_or("");
+    let artist_raw = json_string_field(&value, &["mArtist", "artist"]).unwrap_or("");
+    let lyrics_raw = json_string_field(&value, &["mLrc", "lyrics", "lyric"]);
+    let artist_is_lyrics = artist_is_lyrics(artist_raw, lyrics_raw);
+    let artist = if artist_is_lyrics { "" } else { artist_raw };
+    // 有些发送端把整段 LRC 放进歌手字段：挪到歌词里，别当歌手。
+    let lyrics = if artist_is_lyrics
+        && lyrics_raw.is_none()
+        && (artist_raw.contains('\n') || artist_raw.contains('\r') || has_lrc_timestamp(artist_raw))
+    {
+        Some(artist_raw)
+    } else {
+        lyrics_raw
+    };
     let album = json_string_field(&value, &["mAlbum", "album"]).unwrap_or("");
     let duration_ms = json_u64_field(
         &value,
@@ -2239,7 +2370,7 @@ fn emit_media_info(body: &[u8], events: &EventEmitter) {
     .unwrap_or(Value::Null);
     // Zerk Play: HyperOS sends inline LRC lyrics as `mLrc` for TV / display
     // speaker receivers; forward them so the cast page can sync lyrics.
-    let lyrics = json_string_field(&value, &["mLrc", "lyrics", "lyric"])
+    let lyrics = lyrics
         .map(|text| Value::String(text.to_owned()))
         .unwrap_or(Value::Null);
     events(json!({
@@ -3351,5 +3482,55 @@ mod tests {
         let events = recorded.lock().unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["lyrics"], "[00:01.00]line one\n[00:02.50]line two");
+        assert_eq!(events[0]["artist"], "Artist L");
+    }
+
+    #[test]
+    fn media_info_drops_lyrics_projected_into_artist() {
+        let recorded = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let sink = Arc::clone(&recorded);
+        let events: EventEmitter = Arc::new(move |event| {
+            sink.lock().unwrap().push(event);
+        });
+        // 正常元数据。
+        emit_media_info(
+            br#"{
+                "mTitle":"Sunny",
+                "mArtist":"Jay",
+                "mAlbum":"Ye",
+                "mLrc":"[00:00.00]story line one\n[00:05.00]story line two"
+            }"#,
+            &events,
+        );
+        // 同一首歌：歌手字段变成内嵌歌词里的一行。
+        emit_media_info(
+            br#"{
+                "mTitle":"Sunny",
+                "mArtist":"story line two",
+                "mAlbum":"Ye",
+                "mLrc":"[00:00.00]story line one\n[00:05.00]story line two"
+            }"#,
+            &events,
+        );
+        // 歌手字段直接是一整段 LRC：清空歌手并挪到歌词。
+        emit_media_info(
+            br#"{
+                "mTitle":"Sunny",
+                "mArtist":"[00:00.00]story line one\n[00:05.00]story line two",
+                "mAlbum":"Ye"
+            }"#,
+            &events,
+        );
+
+        let events = recorded.lock().unwrap();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0]["artist"], "Jay");
+        assert_eq!(events[1]["artist"], "");
+        assert_eq!(events[1]["lyrics"], "[00:00.00]story line one\n[00:05.00]story line two");
+        assert_eq!(events[2]["artist"], "");
+        assert_eq!(events[2]["lyrics"], "[00:00.00]story line one\n[00:05.00]story line two");
+        // 同一首歌的派生 track_id 不能因为歌手字段被歌词占用而继续变化。
+        assert!(events[0]["track_id"].as_str().unwrap().starts_with("metadata:"));
+        assert_eq!(events[1]["track_id"], events[2]["track_id"]);
     }
 }
