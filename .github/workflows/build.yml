@@ -474,8 +474,11 @@ jobs:
             ./usr/bin/zerk-play \
             ./usr/share/applications/cloud.zerk.play.desktop \
             ./usr/share/icons/hicolor/256x256/apps/cloud.zerk.play.png; do
-            grep -q " $f\$" /tmp/deb.list || { echo "missing $f in $deb" >&2; exit 1; }
+            # symlinks print "path -> target", so match the path as a token
+            grep -q " $f\( \|$\)" /tmp/deb.list || { echo "missing $f in $deb" >&2; exit 1; }
           done
+          grep -q " ./usr/bin/zerk-play -> /opt/zerk-play/zerk-play$" /tmp/deb.list || {
+            echo "/usr/bin/zerk-play is not the launcher symlink" >&2; exit 1; }
           dpkg-deb --fsys-tarfile "$deb" | tar -xO ./opt/zerk-play/zerk_play > /tmp/zerk_play
           file /tmp/zerk_play | grep -q 'ELF 64-bit LSB.*x86-64'
           echo "deb ok: $deb"
