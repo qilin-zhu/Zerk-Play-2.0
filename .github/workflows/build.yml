@@ -408,6 +408,86 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # Linux x64 .deb for Ubuntu/Debian (x86_64). Not part of the published
+  # releases yet: the artifact is only uploaded for testing.
+  linux:
+    name: Linux x64 deb
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkg-config libgtk-3-dev libepoxy-dev \
+            libmpv-dev libasound2-dev liblzma-dev
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Flutter dependencies
+        run: |
+          flutter config --enable-linux-desktop
+          flutter pub get
+          flutter gen-l10n
+
+      - name: Build Rust receivers
+        run: |
+          set -e
+          for crate in miplay_receiver airplay_receiver; do
+            cargo build --release --locked --manifest-path "rust/$crate/Cargo.toml"
+          done
+
+      - name: Build Flutter Linux release
+        run: flutter build linux --release --dart-define=APP_VERSION=$APP_VERSION
+
+      # The runner CMakeLists pins CMAKE_INSTALL_PREFIX=/usr/local, so the
+      # bundle lands there instead of build/linux/x64/release/bundle; the deb
+      # script accepts either layout.
+      - name: Build deb package
+        run: bash linux/packaging/make-deb.sh "$APP_VERSION"
+
+      - name: Verify deb contents
+        run: |
+          set -e
+          deb="dist/zerk-play_${APP_VERSION}_amd64.deb"
+          test -f "$deb"
+          dpkg-deb -I "$deb" | grep -q '^ Package: zerk-play$'
+          dpkg-deb -c "$deb" > /tmp/deb.list
+          for f in \
+            ./opt/zerk-play/zerk_play \
+            ./opt/zerk-play/zerk-play \
+            ./opt/zerk-play/lib/libapp.so \
+            ./opt/zerk-play/lib/libzerk_miplay.so \
+            ./opt/zerk-play/lib/libzerk_airplay.so \
+            ./opt/zerk-play/data/icudtl.dat \
+            ./opt/zerk-play/data/flutter_assets/assets/mpv/zerk_osd.lua \
+            ./usr/bin/zerk-play \
+            ./usr/share/applications/cloud.zerk.play.desktop \
+            ./usr/share/icons/hicolor/256x256/apps/cloud.zerk.play.png; do
+            grep -q " $f\$" /tmp/deb.list || { echo "missing $f in $deb" >&2; exit 1; }
+          done
+          dpkg-deb --fsys-tarfile "$deb" | tar -xO ./opt/zerk-play/zerk_play > /tmp/zerk_play
+          file /tmp/zerk_play | grep -q 'ELF 64-bit LSB.*x86-64'
+          echo "deb ok: $deb"
+          ls -lh "$deb"
+
+      - name: Upload Linux package
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: dist/*.deb
+          if-no-files-found: error
+
   release:
     name: Publish release
     # Both platforms must succeed: a release that only carries one of them
@@ -465,7 +545,7 @@ jobs:
   # version, and the tag carries the run number so every build gets its own.
   test_release:
     name: Publish test build
-    needs: [windows, android]
+    needs: [windows, android, linux]
     if: github.ref == 'refs/heads/test-build'
     runs-on: ubuntu-latest
     steps:
@@ -492,6 +572,7 @@ jobs:
             dist/ZerkPlay-${{ env.APP_VERSION }}-setup.exe
             dist/ZerkPlay-${{ env.APP_VERSION }}-android.apk
             dist/ZerkPlay-${{ env.APP_VERSION }}-android-arm32.apk
+            dist/zerk-play_${{ env.APP_VERSION }}_amd64.deb
           body: |
             **测试版 ${{ env.APP_VERSION }}**：修复小米妙播部分歌曲歌手栏显示成歌词、反复搜索导致找不到封面和歌词的问题。
 
@@ -501,6 +582,7 @@ jobs:
             | Windows x64 | `ZerkPlay-${{ env.APP_VERSION }}-setup.exe` | 安装包 |
             | Android | `ZerkPlay-${{ env.APP_VERSION }}-android.apk` | 通用包（arm64 + 32 位 ARM + x86_64） |
             | Android 32 位 | `ZerkPlay-${{ env.APP_VERSION }}-android-arm32.apk` | 只有 32 位 ARM，给通用包装不上的老盒子 |
+            | Linux x64 | `zerk-play_${{ env.APP_VERSION }}_amd64.deb` | Ubuntu/Debian x86_64（`sudo apt install ./zerk-play_*.deb`） |
 
             **修复内容**
             有些音乐 App 会把当前歌词行或整段 LRC 写进歌手字段，导致妙播页歌手栏显示歌词，且每换一句歌词就被当成换歌重新搜索；带着歌词当歌手去曲库又匹配不上，封面和歌词一直出不来。现在会识别被歌词占用的歌手字段并忽略（整段 LRC 直接当歌词用），按歌名匹配曲库，再用曲库的歌手和封面补齐显示；同一首歌内歌词行变化也不会再触发重复搜索。
