@@ -31,23 +31,37 @@ final class AirplayNative {
   static AirplayNative? _instance;
   static bool _tried = false;
 
-  /// 当前平台有原生库（Windows `zerk_airplay.dll` / Android `libzerk_airplay.so`）。
-  /// 库缺失、架构不匹配时返回 null，由服务把错误显示在设置页，不让应用崩。
+  /// 当前平台有原生库（Windows `zerk_airplay.dll` / Android `libzerk_airplay.so` /
+  /// Linux `libzerk_airplay.so`）。库缺失、架构不匹配时返回 null，由服务把错误
+  /// 显示在设置页，不让应用崩。Linux 上优先取可执行文件旁边的 `lib/` 目录。
   static AirplayNative? open() {
     if (_instance != null) return _instance;
     if (_tried) return null;
     _tried = true;
     try {
-      final lib = Platform.isWindows
-          ? DynamicLibrary.open('zerk_airplay.dll')
-          : Platform.isAndroid
-              ? DynamicLibrary.open('libzerk_airplay.so')
-              : null;
+      DynamicLibrary? lib;
+      if (Platform.isWindows) {
+        lib = DynamicLibrary.open('zerk_airplay.dll');
+      } else if (Platform.isAndroid) {
+        lib = DynamicLibrary.open('libzerk_airplay.so');
+      } else if (Platform.isLinux) {
+        lib = _openLinux();
+      } else {
+        lib = null;
+      }
       if (lib == null) return null;
       return _instance = AirplayNative._(lib);
     } on Object {
       return null;
     }
+  }
+
+  static DynamicLibrary? _openLinux() {
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    for (final path in ['$exeDir/lib/libzerk_airplay.so', 'lib/libzerk_airplay.so']) {
+      if (File(path).existsSync()) return DynamicLibrary.open(path);
+    }
+    return null;
   }
 
   String? _takeError(Pointer<Utf8> pointer) {
