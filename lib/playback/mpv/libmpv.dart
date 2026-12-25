@@ -182,8 +182,29 @@ final class LibMpv {
 
   static LibMpv? _instance;
 
-  static LibMpv get instance =>
-      _instance ??= LibMpv._(DynamicLibrary.open(Platform.isLinux ? 'libmpv.so.2' : 'libmpv-2.dll'));
+  /// libmpv refuses to create an instance (`mpv_create()` returns NULL with
+  /// "Non-C locale detected") unless `LC_NUMERIC` is "C". Dart's entry point
+  /// applies the environment locale with `setlocale(LC_ALL, "")`, so a
+  /// Chinese desktop (zh_CN.UTF-8) leaves LC_NUMERIC non-C and playback dies
+  /// with "mpv_create failed". Reset just that category before opening libmpv.
+  static void _ensureCNumeric() {
+    if (!Platform.isLinux) return;
+    try {
+      final libc = DynamicLibrary.process();
+      final setlocale = libc.lookupFunction<Pointer<Utf8> Function(Int32, Pointer<Utf8>),
+          Pointer<Utf8> Function(int, Pointer<Utf8>)>('setlocale');
+      using((a) => setlocale(1 /* LC_NUMERIC */, 'C'.toNativeUtf8(allocator: a)));
+    } catch (_) {
+      // Best effort: without libc access mpv_create will report the failure.
+    }
+  }
+
+  static LibMpv get instance {
+    final existing = _instance;
+    if (existing != null) return existing;
+    if (Platform.isLinux) _ensureCNumeric();
+    return _instance = LibMpv._(DynamicLibrary.open(Platform.isLinux ? 'libmpv.so.2' : 'libmpv-2.dll'));
+  }
 
   final MpvHandle Function() create;
   final int Function(MpvHandle) initialize;
