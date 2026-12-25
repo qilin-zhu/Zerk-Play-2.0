@@ -531,11 +531,15 @@ jobs:
           if readelf -d /opt/zerk-play/zerk_play | grep -q 'NEEDED.*libmpv'; then
             echo "zerk_play links libmpv (forwarded dependency)" >&2; exit 1; fi
           echo "--- ldd (must be no 'not found') ---"
-          ldd /opt/zerk-play/zerk_play | tee /tmp/ldd.txt
-          if grep -q 'not found' /tmp/ldd.txt; then echo "unresolved shared libraries" >&2; exit 1; fi
+          # ldd exits 1 when a dependency is missing; collect output first, then
+          # decide so the failing library name is visible.
+          ldd /opt/zerk-play/zerk_play > /tmp/ldd.txt || true
+          cat /tmp/ldd.txt
+          if grep -q 'not found' /tmp/ldd.txt; then echo "unresolved shared libraries" >&2; grep 'not found' /tmp/ldd.txt >&2; exit 1; fi
           for f in /opt/zerk-play/lib/libapp.so /opt/zerk-play/lib/libzerk_miplay.so /opt/zerk-play/lib/libzerk_airplay.so; do
             test -f "$f" || { echo "missing $f" >&2; exit 1; }
-            ldd "$f" | grep -q 'not found' && { echo "unresolved deps in $f" >&2; exit 1; }
+            ldd "$f" > "/tmp/ldd-$(basename "$f").txt" || true
+            grep -q 'not found' "/tmp/ldd-$(basename "$f").txt" && { echo "unresolved deps in $f" >&2; grep 'not found' "/tmp/ldd-$(basename "$f").txt" >&2; exit 1; } || true
           done
 
       - name: Start under Xvfb and wait for the first frame
