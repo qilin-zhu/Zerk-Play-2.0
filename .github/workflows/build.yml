@@ -481,6 +481,10 @@ jobs:
             echo "/usr/bin/zerk-play is not the launcher symlink" >&2; exit 1; }
           dpkg-deb --fsys-tarfile "$deb" | tar -xO ./opt/zerk-play/zerk_play > /tmp/zerk_play
           file /tmp/zerk_play | grep -q 'ELF 64-bit LSB.*x86-64'
+          # Never link libmpv: the 22.04 runner would bake libmpv.so.1 into NEEDED
+          # and the binary would not start on Ubuntu 24.04+ (only libmpv.so.2).
+          if readelf -d /tmp/zerk_play | grep -q 'NEEDED.*libmpv'; then
+            echo "zerk_play must not link libmpv (dlopen at runtime)" >&2; exit 1; fi
           echo "deb ok: $deb"
           ls -lh "$deb"
 

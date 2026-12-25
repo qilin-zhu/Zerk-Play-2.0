@@ -3,7 +3,7 @@
 
 #include <flutter_linux/flutter_linux.h>
 #include <gtk/gtk.h>
-#include <mpv/render_gl.h>
+#include "mpv_dylib.h"
 
 #include <atomic>
 #include <initializer_list>

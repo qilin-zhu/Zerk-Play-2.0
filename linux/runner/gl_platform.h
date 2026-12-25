@@ -2,7 +2,7 @@
 #define RUNNER_GL_PLATFORM_H_
 
 #include <gdk/gdk.h>
-#include <mpv/render_gl.h>
+#include "mpv_dylib.h"
 
 void* GlGetProcAddress(void* ctx, const char* name);
 

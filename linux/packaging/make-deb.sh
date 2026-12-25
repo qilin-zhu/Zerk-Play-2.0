@@ -77,9 +77,11 @@ cp linux/packaging/cloud.zerk.play.desktop "$pkg/usr/share/applications/cloud.ze
 cp linux/packaging/cloud.zerk.play.png "$pkg/usr/share/icons/hicolor/256x256/apps/cloud.zerk.play.png"
 ln -s /opt/zerk-play/zerk-play "$pkg/usr/bin/zerk-play"
 
-# libmpv is dlopen'ed at runtime (libmpv.so.2), not linked by the binary; the
-# other two are NEEDED by the runner/plugins. Architecture:amd64 lets a 32-bit
-# multiarch host still satisfy the dependency.
+# libmpv is dlopen'ed at runtime (runner dlopen: libmpv.so.2, falling back
+# to libmpv.so.1; Dart FFI: libmpv.so.2), never a NEEDED entry. libmpv2 covers
+# Ubuntu 24.04+ / Debian 13+ (libmpv.so.2) and Debian 12; Ubuntu 22.04's
+# libmpv-dev package (libmpv.so.1) is pulled in as the fallback for older hosts.
+# Architecture:amd64 lets a 32-bit multiarch host still satisfy the dependency.
 cat > "$pkg/DEBIAN/control" <<EOF
 Package: zerk-play
 Version: ${version}
@@ -87,7 +89,7 @@ Section: video
 Priority: optional
 Architecture: amd64
 Maintainer: Zerk Play <noreply@github.com>
-Depends: libgtk-3-0 | libgtk-3-0t64, libepoxy0, libmpv2, libasound2 | libasound2t64, libglib2.0-0 | libglib2.0-0t64
+Depends: libgtk-3-0 | libgtk-3-0t64, libepoxy0, libmpv2 | libmpv1, libasound2 | libasound2t64, libglib2.0-0 | libglib2.0-0t64
 Recommends: fonts-noto-cjk
 Installed-Size: $(du -sk "$pkg" | cut -f1)
 Description: Emby and Jellyfin client with Seerr requests

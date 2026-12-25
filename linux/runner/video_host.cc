@@ -167,6 +167,12 @@ bool VideoHost::Attach(mpv_handle* mpv) {
     return false;
   }
 
+  auto& mpvlib = MpvLibrary::Instance();
+  if (!mpvlib.ok()) {
+    g_warning("video host: libmpv not available");
+    return false;
+  }
+
   mpv_opengl_init_params gl_init = {GlGetProcAddress, nullptr};
   mpv_render_param params[] = {
       {MPV_RENDER_PARAM_API_TYPE, const_cast<char*>(MPV_RENDER_API_TYPE_OPENGL)},
@@ -174,20 +180,20 @@ bool VideoHost::Attach(mpv_handle* mpv) {
       GlDisplayParam(gtk_widget_get_display(area_)),
       {MPV_RENDER_PARAM_INVALID, nullptr},
   };
-  if (mpv_render_context_create(&ctx_, mpv, params) < 0) {
+  if (mpvlib.render_context_create(&ctx_, mpv, params) < 0) {
     ctx_ = nullptr;
     return false;
   }
-  mpv_render_context_set_update_callback(ctx_, OnMpvUpdate, this);
+  mpvlib.render_context_set_update_callback(ctx_, OnMpvUpdate, this);
   ConnectFrameClock();
   return true;
 }
 
 void VideoHost::Detach() {
   if (!ctx_) return;
-  mpv_render_context_set_update_callback(ctx_, nullptr, nullptr);
+  MpvLibrary::Instance().render_context_set_update_callback(ctx_, nullptr, nullptr);
   gtk_gl_area_make_current(GTK_GL_AREA(area_));
-  mpv_render_context_free(ctx_);
+  MpvLibrary::Instance().render_context_free(ctx_);
   ctx_ = nullptr;
   rendered_ = false;
   if (after_paint_handler_) {
@@ -216,14 +222,14 @@ gboolean VideoHost::OnUpdateIdle(gpointer user_data) {
   auto* self = static_cast<VideoHost*>(user_data);
   self->update_pending_ = false;
   if (!self->ctx_) return G_SOURCE_REMOVE;
-  if ((mpv_render_context_update(self->ctx_) & MPV_RENDER_UPDATE_FRAME) == 0) return G_SOURCE_REMOVE;
+  if ((MpvLibrary::Instance().render_context_update(self->ctx_) & MPV_RENDER_UPDATE_FRAME) == 0) return G_SOURCE_REMOVE;
   if (gtk_widget_get_mapped(self->area_)) {
     gtk_gl_area_queue_render(GTK_GL_AREA(self->area_));
   } else {
     gtk_gl_area_make_current(GTK_GL_AREA(self->area_));
     int skip = 1;
     mpv_render_param params[] = {{MPV_RENDER_PARAM_SKIP_RENDERING, &skip}, {MPV_RENDER_PARAM_INVALID, nullptr}};
-    mpv_render_context_render(self->ctx_, params);
+    MpvLibrary::Instance().render_context_render(self->ctx_, params);
   }
   return G_SOURCE_REMOVE;
 }
@@ -246,7 +252,7 @@ gboolean VideoHost::OnRender(GtkGLArea* area, GdkGLContext*, gpointer user_data)
       {MPV_RENDER_PARAM_FLIP_Y, &flip_y},
       {MPV_RENDER_PARAM_INVALID, nullptr},
   };
-  mpv_render_context_render(self->ctx_, params);
+  MpvLibrary::Instance().render_context_render(self->ctx_, params);
   self->rendered_ = true;
   return TRUE;
 }
@@ -255,7 +261,7 @@ void VideoHost::OnAfterPaint(GdkFrameClock*, gpointer user_data) {
   auto* self = static_cast<VideoHost*>(user_data);
   if (!self->ctx_ || !self->rendered_) return;
   self->rendered_ = false;
-  mpv_render_context_report_swap(self->ctx_);
+  MpvLibrary::Instance().render_context_report_swap(self->ctx_);
 }
 
 void VideoHost::Show() {

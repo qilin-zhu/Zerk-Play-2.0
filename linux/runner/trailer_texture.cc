@@ -1,6 +1,6 @@
 #include "trailer_texture.h"
 
-#include <mpv/render.h>
+#include "mpv_dylib.h"
 
 #include <algorithm>
 #include <condition_variable>
@@ -72,8 +72,8 @@ class MpvTexture {
     cv_.notify_all();
     if (thread_.joinable()) thread_.join();
     if (ctx_) {
-      mpv_render_context_set_update_callback(ctx_, nullptr, nullptr);
-      mpv_render_context_free(ctx_);
+      MpvLibrary::Instance().render_context_set_update_callback(ctx_, nullptr, nullptr);
+      MpvLibrary::Instance().render_context_free(ctx_);
       ctx_ = nullptr;
     }
     if (texture_) {
@@ -83,11 +83,13 @@ class MpvTexture {
   }
 
   bool Start(mpv_handle* mpv, int width, int height) {
+    auto& mpvlib = MpvLibrary::Instance();
+    if (!mpvlib.ok()) return false;
     mpv_render_param params[] = {
         {MPV_RENDER_PARAM_API_TYPE, const_cast<char*>(MPV_RENDER_API_TYPE_SW)},
         {MPV_RENDER_PARAM_INVALID, nullptr},
     };
-    if (mpv_render_context_create(&ctx_, mpv, params) < 0) {
+    if (mpvlib.render_context_create(&ctx_, mpv, params) < 0) {
       ctx_ = nullptr;
       return false;
     }
@@ -102,7 +104,7 @@ class MpvTexture {
     id_ = fl_texture_get_id(FL_TEXTURE(texture_));
 
     thread_ = std::thread([this] { RenderLoop(); });
-    mpv_render_context_set_update_callback(ctx_, [](void* self) { static_cast<MpvTexture*>(self)->Wake(false); }, this);
+    mpvlib.render_context_set_update_callback(ctx_, [](void* self) { static_cast<MpvTexture*>(self)->Wake(false); }, this);
     return true;
   }
 
@@ -138,7 +140,7 @@ class MpvTexture {
         force = force_;
         force_ = false;
       }
-      const bool frame = (mpv_render_context_update(ctx_) & MPV_RENDER_UPDATE_FRAME) != 0;
+      const bool frame = (MpvLibrary::Instance().render_context_update(ctx_) & MPV_RENDER_UPDATE_FRAME) != 0;
       if (!frame && !(force && has_frame_)) continue;
 
       int slot, w, h;
@@ -168,7 +170,7 @@ class MpvTexture {
           {MPV_RENDER_PARAM_SW_POINTER, f.pixels.data()},
           {MPV_RENDER_PARAM_INVALID, nullptr},
       };
-      if (mpv_render_context_render(ctx_, params) < 0) continue;
+      if (MpvLibrary::Instance().render_context_render(ctx_, params) < 0) continue;
       has_frame_ = true;
       {
         std::lock_guard<std::mutex> lock(store_->mutex);
