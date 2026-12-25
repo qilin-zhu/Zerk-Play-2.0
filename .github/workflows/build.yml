@@ -495,11 +495,118 @@ jobs:
           path: dist/*.deb
           if-no-files-found: error
 
+  # Run the exact deb the release ship on a real Ubuntu 24.04 desktop: install
+  # it, start it under Xvfb, wait for the first frame in the app log and take a
+  # screenshot. This is what the earlier manual VM check did; a 24.04 runner is
+  # the only way to catch things like a hard libmpv.so.1 NEEDED dependency that
+  # an ubuntu-22.04 build host hides.
+  linux-verify:
+    name: Linux 24.04 verify
+    needs: [linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: dist
+
+      # gtk3 is needed even for the headless run: the install resolves it as a
+      # dependency anyway, listing it here keeps the log readable.
+      - name: Install desktop dependencies and Xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends             libgtk-3-0t64 libmpv2 libepoxy0 libasound2t64 libglib2.0-0t64             libgles2 libegl1 libgl1-mesa-dri libglx-mesa0 xvfb x11-utils xdotool imagemagick python3-pil fonts-noto-cjk
+
+      - name: Install deb
+        run: |
+          set -e
+          deb=$(ls dist/zerk-play_*_amd64.deb)
+          test -n "$deb"
+          sudo dpkg -i "$deb"
+          dpkg -s zerk-play | grep -q '^Status: install ok installed'
+          dpkg -l zerk-play | grep -q '^ii'
+          echo "--- NEEDED ---"
+          readelf -d /opt/zerk-play/zerk_play | grep NEEDED
+          if readelf -d /opt/zerk-play/zerk_play | grep -q 'NEEDED.*libmpv'; then
+            echo "zerk_play links libmpv (forwarded dependency)" >&2; exit 1; fi
+          echo "--- ldd (must be no 'not found') ---"
+          ldd /opt/zerk-play/zerk_play | tee /tmp/ldd.txt
+          if grep -q 'not found' /tmp/ldd.txt; then echo "unresolved shared libraries" >&2; exit 1; fi
+          for f in /opt/zerk-play/lib/libapp.so /opt/zerk-play/lib/libzerk_miplay.so /opt/zerk-play/lib/libzerk_airplay.so; do
+            test -f "$f" || { echo "missing $f" >&2; exit 1; }
+            ldd "$f" | grep -q 'not found' && { echo "unresolved deps in $f" >&2; exit 1; }
+          done
+
+      - name: Start under Xvfb and wait for the first frame
+        run: |
+          set -e
+          Xvfb :99 -screen 0 1280x800x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &
+          echo $! > /tmp/xvfb.pid
+          export DISPLAY=:99
+          for i in $(seq 1 20); do xdpyinfo >/dev/null 2>&1 && break; sleep 0.5; done
+          rm -rf ~/.local/share/cloud.zerk.play ~/.config/cloud.zerk.play
+          /usr/bin/zerk-play >/tmp/zerk-stdout.log 2>&1 &
+          APP_PID=$!
+          echo "app pid $APP_PID"
+          LOGDIR="$HOME/.local/share/cloud.zerk.play/logs"
+          for i in $(seq 1 90); do
+            if [ -f "$LOGDIR"/zerkplay-*.log ] && grep -q 'first frame' "$LOGDIR"/zerkplay-*.log; then
+              echo "first frame reached after ~$((i * 2))s"; break
+            fi
+            if ! kill -0 "$APP_PID" 2>/dev/null; then
+              echo "app exited before first frame" >&2; cat /tmp/zerk-stdout.log >&2; exit 1
+            fi
+            sleep 2
+          done
+          echo "--- app log ---"
+          cat "$LOGDIR"/zerkplay-*.log || true
+          grep -q 'first frame' "$LOGDIR"/zerkplay-*.log || { echo "no first frame in 180s" >&2; exit 1; }
+          grep -q '\[error\]' "$LOGDIR"/zerkplay-*.log && { echo "errors in app log" >&2; exit 1; } || true
+          sleep 3
+          import -window root /tmp/zerk-99.png || true
+          ls -l /tmp/zerk-99.png
+
+      - name: Screenshot and window check
+        run: |
+          export DISPLAY=:99
+          xdotool search --name 'Zerk Play' | head -3
+          W=$(xdotool search --name 'Zerk Play' | head -1)
+          test -n "$W" || { echo "no Zerk Play window" >&2; exit 1; }
+          xdotool getwindowgeometry "$W"
+          xwininfo -root -tree 2>/dev/null | grep -i zerk | head -3 || true
+          python3 - <<'PY'
+          from PIL import Image
+          im = Image.open('/tmp/zerk-99.png').convert('RGB')
+          cols = im.getcolors(im.width * im.height) or []
+          print('screenshot', im.size, 'colors', len(cols))
+          # A real drawn page has hundreds of colours; a crashed/blank window
+          # or the bare X root gives one or two.
+          assert len(cols) > 50, 'screenshot looks empty: %r' % (sorted(cols, reverse=True)[:4],)
+          PY
+
+      - name: Collect logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-verify-screenshots
+          path: |
+            /tmp/zerk-99.png
+            /tmp/zerk-stdout.log
+            /tmp/xvfb.log
+            ~/.local/share/cloud.zerk.play/logs/*.log
+          if-no-files-found: warn
+
+      - name: Stop app
+        if: always()
+        run: |
+          kill $(cat /tmp/xvfb.pid) 2>/dev/null || true
+
   release:
     name: Publish release
     # Both platforms must succeed: a release that only carries one of them
     # looks like a broken download to whoever opens the console.
-    needs: [android, windows]
+    needs: [android, windows, linux, linux-verify]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
@@ -552,7 +659,7 @@ jobs:
   # version, and the tag carries the run number so every build gets its own.
   test_release:
     name: Publish test build
-    needs: [windows, android, linux]
+    needs: [windows, android, linux, linux-verify]
     if: github.ref == 'refs/heads/test-build'
     runs-on: ubuntu-latest
     steps:
